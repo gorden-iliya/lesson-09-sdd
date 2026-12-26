@@ -35,10 +35,10 @@ a system with 3 parts, all in supervisor.py, which talks to the provided MCP ser
 - tools: connects to the server at MCP_SERVER_URL with langchain-mcp-adapters (MultiServerMCPClient, streamable HTTP) and discovers the tools at runtime. It imports nothing from the /server and hard-codes no tool list. If any of the 6 tools is missing, it exits and names it.
 - three specialists, each a create_agent with its own focused system prompt and small tool subset, declared once in a WORKER_SPECS table (name, description, tools, prompt):
     - records: get_employee, check_software_subscription. the employee's role, manager and status, and the seat status.
-    - policy: list_policies, get_policy. the single most relevant policy and its approval path.
+    - policy: list_policies, get_policy. the most relevant policy and any approval it requires. for a software request, also the access management policy (approvals) and the onboarding policy (which roles get the software), fetched in one turn.
     - knowledge: search_knowledge_base. what the KB says about the problem.
 - no tool overlap: get_employee belongs only to records. eligibility (role vs policy) is checked after the specialists report, using both findings (see decision 7).
-- each specialist is bounded: its prompt asks for at most 3 tool calls and a 2-3 sentence report, and a hard recursion limit enforces it.
+- each specialist is bounded: its prompt asks for a few tool calls (policy: the list plus at most 3 policies; the others: at most 3) and a 2-3 sentence report, and a hard recursion limit enforces it.
 
 2. the supervisor graph (a LangGraph StateGraph):
 - plan: one structured-output model call picks the team for this request from the closed set of worker names (the specialist agents). it may pick an empty team for small talk, which routes to a direct answer without any worker.
@@ -133,7 +133,7 @@ the empty team avoids fanning out for small talk (bonus)
 
 4. Worker execution:
 **Decision**: worker is an async node that awaits the specialist's ainvoke, never the blocking invoke, with recursion_limit 8 in its config. any exception becomes an error finding instead of propagating.
-**why**: a blocking call inside an async node makes the "parallel" workers run one after another. the recursion limit enforces "at most 3 tool calls" in code, not only in the prompt.
+**why**: a blocking call inside an async node makes the "parallel" workers run one after another. the recursion limit allows at most 3 rounds of tool calls in code, not only in the prompt (one round can hold several calls).
 error isolation keeps one throttled Bedrock call from failing the whole superstep.
 
 5. Decide step:
@@ -144,6 +144,8 @@ its system prompt says:
 - if get_employee returned more than one match, ask which person they mean, and don't file.
 - after filing, say the request is pending_approval. never say "access granted". 
 - every claim comes from the evidence. if the evidence has nothing relevant, say so plainly.
+- don't state a cause as fact unless the evidence confirms it for this employee or software. a policy describing what can happen doesn't show that it did happen.
+- never say that a request exists, is queued or is being handled unless the evidence shows it.
 **why**: keeping decide, review and act as nodes of the supervisor graph puts the interrupt directly under the supervisor's checkpointer. giving decide only the write tool means it can't redo lookups.
 
 6. What the gate interrupts on:

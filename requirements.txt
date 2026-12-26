@@ -16,3 +16,6 @@ langchain-mcp-adapters          # load the MCP server's tools as LangChain tools
 langgraph-checkpoint-sqlite     # save thread_id to SQLite when on checkpointer in order to keep the thread in memory in case of restart
 pytest                          # library for running unit tests
 pytest-asyncio                  # running async parallel operations
+langgraph-checkpoint-sqlite  # AsyncSqliteSaver — a paused approval survives a restart
+pytest                    # tests/
+pytest-asyncio            # async graph tests
