@@ -176,7 +176,7 @@ the result is stored in the state and added to the interrupt payload as "eligibi
 9. Durable pause:
 **Decision**: compile with AsyncSqliteSaver (from langgraph-checkpoint-sqlite) writing to checkpoints.db.
 
-the thread_id is case-<yyyymmdd-hhmmss> and is printed when the run pauses. --resume <thread_id> loads the paused run and asks the approval question again.
+the thread_id is case-<yyyymmdd-hhmmss> and is printed when the run pauses. --resume <thread_id> loads the paused run and asks the approval question again. an unknown ID, or a run that isn't waiting for approval, gives a clear message, so a decided request can't be filed twice.
 **why**: interrupt() needs a checkpointer. an in-memory saver loses a paused run when the process exits; a persistent one lets approval happen later (bonus). a readable thread_id is one someone can find to resume.
 
 10. Inference settings and the model seam:
@@ -246,6 +246,7 @@ required variables:
 
 6. Durability: unit test:
 - pause a run with an AsyncSqliteSaver on a temporary file, close it, open a new saver on the same file, and resume with the same thread_id -> the run finishes.
+- resume a run that was already decided, or an unknown thread_id -> a clear message, and nothing is filed.
 **why**: it proves the persistent-checkpointer bonus instead of only claiming it.
 
 7. server over MCP: integration tests:

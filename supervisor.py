@@ -3,6 +3,7 @@
 Run:
   python supervisor.py                                  # the Webex case
   python supervisor.py "what's the remote work policy?"
+  python supervisor.py --resume case-20261227-093000    # decide on a paused request later
 """
 
 import argparse
@@ -11,8 +12,9 @@ import operator
 import os
 import sys
 import textwrap
-import uuid
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal, TypedDict
 
 import httpx
@@ -23,7 +25,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -31,6 +33,9 @@ from langgraph.types import Command, Send, interrupt
 from pydantic import BaseModel, Field, create_model
 
 DEFAULT_REQUEST = "I'm E010 and Webex says I'm not licensed - can you help?"
+
+# Next to this file, so --resume finds it from any folder.
+CHECKPOINT_DB = Path(__file__).resolve().parent / "checkpoints.db"
 
 REQUIRED_ENV = (
     "AWS_ACCESS_KEY_ID",
@@ -458,15 +463,32 @@ def ask_approval(proposal: dict) -> dict[str, str]:
             return {"action": "reject", "reason": input("Reason for the employee: ")}
 
 
-async def run(request: str) -> None:
+async def run(request: str, resume_id: str | None = None) -> None:
     config = load_config()
     tools = await load_tools(config["MCP_SERVER_URL"])
-    graph = build_graph(get_model(config), tools, InMemorySaver())
-    thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
-    result = await graph.ainvoke({"request": request}, thread)
-    while result.get("__interrupt__"):
-        decision = ask_approval(result["__interrupt__"][0].value)
-        result = await graph.ainvoke(Command(resume=decision), thread)
+    thread_id = resume_id or f"case-{datetime.now():%Y%m%d-%H%M%S}"
+    thread = {"configurable": {"thread_id": thread_id}}
+    async with AsyncSqliteSaver.from_conn_string(str(CHECKPOINT_DB)) as saver:
+        graph = build_graph(get_model(config), tools, saver)
+        if resume_id:
+            saved = await graph.aget_state(thread)
+            if not saved.values:
+                raise SystemExit(f"No run found with the ID {resume_id}.")
+            if not saved.interrupts:
+                raise SystemExit(f"{resume_id} isn't waiting for approval. It was already decided, or it never paused.")
+            pending = saved.interrupts
+        else:
+            result = await graph.ainvoke({"request": request}, thread)
+            pending = result.get("__interrupt__")
+        while pending:
+            print(f"\nPaused as {thread_id}. To decide later, close this and run: python supervisor.py --resume {thread_id}")
+            try:
+                decision = ask_approval(pending[0].value)
+            except EOFError:  # no terminal to ask in
+                print("\nNo decision yet. The request is still waiting.")
+                return
+            result = await graph.ainvoke(Command(resume=decision), thread)
+            pending = result.get("__interrupt__")
     print(f"\n{result['messages'][-1].text}")
 
 
@@ -474,8 +496,15 @@ def main() -> None:
     # Windows consoles often default to a legacy code page that can't print model output.
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="NovaOps assistant")
-    parser.add_argument("request", nargs="?", default=DEFAULT_REQUEST, help="the employee's request")
-    asyncio.run(run(parser.parse_args().request))
+    parser.add_argument("request", nargs="?", help="the employee's request (default: the Webex case)")
+    parser.add_argument("--resume", metavar="ID", help="decide on a paused request, by the ID printed when it paused")
+    args = parser.parse_args()
+    if args.request and args.resume:
+        parser.error("give a request or --resume, not both")
+    try:
+        asyncio.run(run(args.request or DEFAULT_REQUEST, args.resume))
+    except KeyboardInterrupt:
+        raise SystemExit("\nStopped. If a request was paused, it is still waiting.") from None
 
 
 if __name__ == "__main__":
