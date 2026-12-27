@@ -36,8 +36,8 @@ async def test_specialist_gets_only_its_own_tools_and_prompt():
     model = scripted("report", "answer")
     await supervisor.build_graph(model, fake_tools()).ainvoke(QUESTION)
 
-    assert model.bound_tools
-    assert all(names == ["list_policies", "get_policy"] for names in model.bound_tools)
+    assert ["list_policies", "get_policy"] in model.bound_tools
+    assert [names for names in model.bound_tools if "create_access_request" in names] == [["create_access_request"]]
     assert model.prompts[0][0].text == supervisor.WORKER_SPECS["policy"].prompt
 
 

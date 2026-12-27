@@ -143,8 +143,9 @@ its system prompt says:
 - file a request when the employee is identified and active, they need the software, and no policy forbids it. free seats or a full subscription don't change this; report the seat status either way.
 - the [eligibility] line is final. if it says not confirmed, say that you couldn't confirm that the employee's role includes the software, and never imply that it does.
 - never say a policy covers the employee's role unless it names that exact job title. a similar title doesn't count (a policy that names "Support Manager" says nothing about a "Support Engineer"). if the title isn't named, still file; the approver is warned separately.
+- the write tool is only bound when the evidence doesn't show several matching employees. check_role counts them and sets "ambiguous" in the state. with the prompt rule alone, the model once proposed a request for one of two people named Maya.
 - if get_employee returned more than one match, name them all, ask which person they mean, and don't file. the [eligibility] line repeats this, because decide sometimes left the names out.
-- after filing, say the request is pending_approval. never say "access granted". 
+- after filing, give the request ID, say the request is pending_approval, give the seat numbers, and say so if the role isn't confirmed. never say "access granted", or that someone will notify or contact the employee.
 - every claim comes from the evidence. if the evidence has nothing relevant, say so plainly.
 - don't state a cause as fact unless the evidence confirms it for this employee or software. a policy describing what can happen doesn't show that it did happen.
 - never say that a request exists, is queued or is being handled unless the evidence shows it.
@@ -166,7 +167,7 @@ the result is stored in the state and added to the interrupt payload as "eligibi
 
 8. Approve, edit and reject:
 **Decision**:
-- approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP, then the edge act -> decide lets the model tell the employee the request is pending_approval.
+- approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP (a failed call becomes a message, so the employee is told that nothing was filed), then the edge act -> decide lets the model tell the employee the request is pending_approval.
 - edit -> rewrite the call's business_justification and return the AI message with the same id (add_messages replaces it), then Command(goto="act").
 - reject -> one ToolMessage("DENIED by approver: <reason>") per gated tool_call_id, then Command(goto="decide"), so the model explains the denial to the employee. the tool never runs.
 **why**: every tool call must get a result, or the next model call rejects the transcript, and the employee is still owed an answer (validate-lab checks 1 and 2c). editing is a bonus.
@@ -235,6 +236,8 @@ required variables:
 - resume with reject -> the write tool never ran, a "DENIED" ToolMessage exists for each gated tool_call_id, and a final AI message exists.
 - resume with an edited justification -> the write tool received the edited value.
 - decide scripted with no tool call -> no interrupt.
+- two requests in one turn -> each one needs its own approval.
+- two matching employees -> the write tool isn't offered to the model.
 - policy names only a similar title (Manager vs Specialist) -> the payload has eligibility.confirmed = false, and the run still pauses for approval.
 - policy names the exact title, singular or plural -> eligibility.confirmed = true.
 - a copied title that isn't in the evidence, two employees with the same name, or a failed RoleCheck call -> eligibility.confirmed = false.

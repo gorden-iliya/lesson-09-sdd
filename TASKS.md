@@ -37,7 +37,8 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 ## Status (2026-12-27)
 
 - **#2 is built** and committed. The issue is still open.
-- **#3 is built** and committed on branch `issue-3-parallel-team`. All 49 unit tests pass, and every item on its "done when" list is met. The issue is still open.
+- **#3 is built**, in [pull request #14](https://github.com/gorden-iliya/lesson-09-sdd/pull/14). Merging it closes the issue.
+- **#5 is built** on branch `issue-5-approval`, which starts from the #3 branch. All 57 unit tests pass, every eval check passes, and a real approved Webex request was filed as AR005. `ISSUE5_EXPLAIN.md` has the details.
 - **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
 
 `MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.

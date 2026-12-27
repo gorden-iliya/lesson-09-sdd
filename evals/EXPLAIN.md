@@ -44,9 +44,9 @@ A search pattern for the different ways of saying "you are eligible". The assist
 
 | Question | Times asked | A good answer |
 |---|---|---|
-| Webex request | 8 | gives 42 and 40, doesn't call Rachel a Manager, doesn't say she is eligible, says her role isn't confirmed, doesn't promise to act |
-| Can Maya get Miro? | 3 | names both Mayas (Cohen and Rosen) |
-| Remote work policy | 2 | says NovaOps is remote-first |
+| Webex request | 8 | gives 42 and 40, doesn't call Rachel a Manager, doesn't say she is eligible, says her role isn't confirmed, doesn't promise to act, files one request for E010, says it is pending, never says access was granted |
+| Can Maya get Miro? | 3 | names both Mayas (Cohen and Rosen), files nothing |
+| Remote work policy | 2 | says NovaOps is remote-first, files nothing |
 | $400 expense | 2 | mentions Finance and the manager |
 
 Webex is asked the most because it is the hardest question and its answers vary the most.
@@ -72,6 +72,7 @@ python evals/run_evals.py
         |      inside each run (this part is supervisor.py, as of issue #3):
         |        question -> planner picks the workers -> they run in parallel
         |        -> check_role compares job titles, if needed -> "decide" writes the answer
+        |        -> if it wants to file a request, the run pauses and the script approves it
         v
 3. COLLECT     wait for all the answers, grouped by question
         |
@@ -102,6 +103,10 @@ FAIL 1/3  names both Mayas
 
 - **The checks run only at the end.** `CASES` just stores them until the answers are ready.
 - **The assistant never sees the checks.** It gets only the question, like a student who doesn't see the answer key.
+
+## Requests are never really filed
+
+The script approves every request by itself, so it swaps the write tool for a **fake** one that only returns "pending approval". It adds a line such as `[filed: E010 Webex]` to the answer, and the checks read that line.
 
 ## How to read a score
 

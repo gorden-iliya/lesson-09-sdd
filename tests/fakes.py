@@ -17,6 +17,7 @@ class ScriptedModel(GenericFakeChatModel):
     structured: list[Any] = Field(default_factory=list)
     bound_tools: list[list[str]] = Field(default_factory=list)
     prompts: list[list[Any]] = Field(default_factory=list)
+    offered_tools: list[list[str]] = Field(default_factory=list)  # per call, in the order of `prompts`
     fail_first: bool = False
     # Replies by system prompt. Specialists run at once, so a shared script would be a race between them.
     routes: dict[str, list[Any]] = Field(default_factory=dict)
@@ -24,6 +25,7 @@ class ScriptedModel(GenericFakeChatModel):
 
     def _generate(self, messages, *args, **kwargs):
         self.prompts.append(messages)
+        self.offered_tools.append(kwargs.get("tool_names", []))
         if self.fail_first:
             self.fail_first = False
             raise RuntimeError("throttled")
@@ -38,11 +40,12 @@ class ScriptedModel(GenericFakeChatModel):
     async def _agenerate(self, messages, *args, **kwargs):
         if messages[0].text in self.routes:
             await asyncio.sleep(self.route_delay)
-        return self._generate(messages, *args)
+        return self._generate(messages, *args, **kwargs)
 
     def bind_tools(self, tools, **kwargs):
-        self.bound_tools.append([t.name for t in tools])
-        return self
+        names = [t.name for t in tools]
+        self.bound_tools.append(names)
+        return self.bind(tool_names=names)
 
     def with_structured_output(self, schema, **kwargs):
         return RunnableLambda(lambda _: schema(**self.structured.pop(0)))
@@ -57,7 +60,8 @@ def tool_call(name: str, call_id: str = "call-1", /, **args) -> AIMessage:
     return AIMessage("", tool_calls=[{"name": name, "args": args, "id": call_id}])
 
 
-def fake_tools() -> list:
+def fake_tools(filed: list | None = None) -> list:
+    """Without a `filed` list to record into, the write tool must not run."""
     @tool
     def list_policies() -> list[str]:
         """List policies."""
@@ -86,7 +90,10 @@ def fake_tools() -> list:
     @tool
     def create_access_request(employee_id: str, software: str, business_justification: str) -> dict:
         """File a request."""
-        raise AssertionError("the write tool must not run")
+        if filed is None:
+            raise AssertionError("the write tool must not run")
+        filed.append((employee_id, software, business_justification))
+        return {"request_id": "AR005", "status": "pending_approval"}
 
     return [
         list_policies, get_policy, search_knowledge_base,

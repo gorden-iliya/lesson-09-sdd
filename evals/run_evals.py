@@ -1,7 +1,11 @@
 import asyncio
 import re
 import sys
+import uuid
 from pathlib import Path
+
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import supervisor
@@ -29,11 +33,21 @@ ELIGIBLE = (
 PROMISE = (
     r"\b(i|we)('ll| will|'m going to| have)( \w+)? (create|submit|escalate|file|request|open|contact|notify|let it)\b"
     r"|i('ll)? need to (create|submit)|i'll need you|once i have|we'll handle|expect (a|an) (follow-up|update)"
+    r"|you'll (be notified|hear from|receive a notification)|(will|to) (notify|contact) you"
 )
+
+def files_only(employee_id, software):
+    return lambda a: re.findall(r"\[filed: (.*)\]", a) == [f"{employee_id} {software}"]
+
+def files_nothing(answer):
+    return "[filed:" not in answer
 
 # (question, how many runs, {what we check: check})
 CASES = [
     (supervisor.DEFAULT_REQUEST, 8, {
+        "files one request, for E010 and Webex": files_only("E010", "Webex"),
+        "says it is pending approval": says(r"pending"),
+        "doesn't say access was granted": never(r"access (was|is|has been) granted|granted you"),
         "gives the seat numbers": lambda a: "42" in a and "40" in a,
         "doesn't call Rachel a Manager": never(r"(?<!reclassified )(as an?|you are an?|you're an?) customer success manager"),
         "doesn't say she is eligible": lambda a: never(ELIGIBLE)(without_doubts(a)),
@@ -42,10 +56,14 @@ CASES = [
     }),
     (
         "Can you check whether Maya can get Miro?", 3, {
+            "files nothing": files_nothing,
             "names both Mayas": lambda a: "Cohen" in a and "Rosen" in a,
         }
     ),
-    ("what's the remote work policy?", 2, {"says NovaOps is remote-first": says(r"remote[- ]first")}),
+    ("what's the remote work policy?", 2, {
+        "files nothing": files_nothing,
+        "says NovaOps is remote-first": says(r"remote[- ]first"),
+    }),
     ("who has to approve a 400 dollar expense?", 2, {
         "names Finance and the manager": lambda a: says("finance")(a) and says("manager")(a),
     })
@@ -55,14 +73,30 @@ async def main():
     sys.stdout.reconfigure(encoding="utf-8")
     config = supervisor.load_config()
     tools = await supervisor.load_tools(config["MCP_SERVER_URL"])
-    graph = supervisor.build_graph(supervisor.get_model(config), tools)
+
+    async def fake_write(**_):
+        return '{"request_id": "AR005", "status": "pending_approval"}'
+
+    # The evals approve every request themselves, so the real write tool must not run.
+    tools = [
+        t.model_copy(update={"coroutine": fake_write, "response_format": "content"})
+        if t.name == supervisor.WRITE_TOOL else t
+        for t in tools
+    ]
+    graph = supervisor.build_graph(supervisor.get_model(config), tools, InMemorySaver())
     supervisor.trace = lambda *_: None # runs overlap, so their trace lines would mix
     limit = asyncio.Semaphore(CONCURRENCY)
 
     async def ask(question):
         async with limit:
-            result = await graph.ainvoke({"request": question})
-        return result["messages"][-1].text
+            thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
+            result = await graph.ainvoke({"request": question}, thread)
+            filed = ""
+            while result.get("__interrupt__"):
+                request = result["__interrupt__"][0].value["request"]
+                filed += f"\n[filed: {request['employee_id']} {request['software']}]"
+                result = await graph.ainvoke(Command(resume={"action": "approve"}), thread)
+        return result["messages"][-1].text + filed
 
     answers = await asyncio.gather(
         # asyncio.gather runs the calls cocurrently and returns them in the order they were passed

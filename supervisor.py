@@ -10,6 +10,7 @@ import asyncio
 import operator
 import os
 import sys
+import uuid
 from dataclasses import dataclass
 from typing import Annotated, Literal, TypedDict
 
@@ -21,9 +22,11 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
-from langgraph.types import Send
+from langgraph.prebuilt import ToolNode
+from langgraph.types import Command, Send, interrupt
 from pydantic import BaseModel, Field, create_model
 
 DEFAULT_REQUEST = "I'm E010 and Webex says I'm not licensed - can you help?"
@@ -46,6 +49,9 @@ EXPECTED_TOOLS = frozenset({
     "check_software_subscription",
     "create_access_request",
 })
+
+# The only tool that changes data, so it never runs before a person approves the call.
+WRITE_TOOL = "create_access_request"
 
 # A model turn and a tool turn are one graph step each, so 8 leaves room for three rounds of
 # tool calls plus the report. It stops a specialist that ignores its prompt.
@@ -91,7 +97,7 @@ WORKER_SPECS: dict[str, WorkerSpec] = {
         prompt=(
             "You are the records specialist of the NovaOps assistant. Look up every employee and every "
             "software product the request names, all in one turn.\n"
-            "Report in 2-3 sentences: each matching employee's full name, ID and exact job title, and for "
+            "Report in 2-3 sentences: each matching employee's full name, ID, exact job title and status, and for "
             "software the active seats, the seat limit and whether it is over the limit.\n"
             "If a name matches several employees, list them all and don't pick one.\n"
             "If the request names no employee and no software, reply only: nothing to look up.\n"
@@ -140,12 +146,22 @@ DECIDE_PROMPT = (
     "a policy describing what can happen doesn't show that it did happen.\n"
     "- never say that a request exists, is queued or is being handled unless the evidence shows it.\n"
     "- if a specialist failed, say that this information isn't available right now.\n"
-    "- this reply is all you can do. you can't file requests, create tickets, contact anyone or change "
-    "records, so never say that you did, will or need to, and don't offer to or ask for details to do it. "
-    "tell the employee what they can do themselves.\n"
+    "- the only action you can take is to call create_access_request. when the records show exactly one "
+    "employee, who is active, and that employee can't use a software product or needs it, always call it "
+    "before you answer, unless a policy forbids the software. never refuse because the role isn't confirmed "
+    "or the subscription is full: you don't decide about access, a person reviews every request. call it "
+    "once, without announcing it, and put the need and the seat status in the justification.\n"
+    "- don't call it for a question that only asks for information, or if a name matches several employees.\n"
+    "- after it returns, tell the employee the request ID, that it is pending approval, the active seats and "
+    "the seat limit, and, if the [eligibility] line says not confirmed, that you couldn't confirm that their "
+    "role includes the software. never say that access was granted or that someone will notify or contact "
+    "them, and don't call it again. if it failed, say that no request was filed.\n"
+    "- you can't create tickets, contact anyone or change records, so never say that you did, will or need "
+    "to, and don't offer to. tell the employee what they can do themselves.\n"
     "- take the employee's job title only from the records report, never from a policy. if it isn't "
     "there, don't state one.\n"
-    "- the [eligibility] line, if there is one, is final. if it says not confirmed, say that you couldn't "
+    "- the [eligibility] line, if there is one, is final. it is about what you tell the employee, not about "
+    "whether to file. if it says not confirmed, say in your answer that you couldn't "
     "confirm that the employee's role includes the software, and never say or imply that it does or "
     "that they should have access.\n"
     "- if a name matches more than one employee, name them all and ask which person is meant.\n"
@@ -186,6 +202,7 @@ class SupervisorState(TypedDict, total=False):
     team: list[str]
     findings: Annotated[list[Finding], operator.add]
     eligibility: Eligibility
+    ambiguous: bool  # several employees match, so nobody knows who the request is for
     messages: Annotated[list[AnyMessage], add_messages]
 
 
@@ -340,35 +357,71 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
                 trace("check_role", f"failed: {type(exc).__name__}: {exc}")
         eligibility = compare_titles(check, records, policy)
         trace("check_role", format_eligibility(eligibility))
-        return {"eligibility": eligibility}
+        return {"eligibility": eligibility, "ambiguous": len(check.employee_titles) > 1}
+
+    decider = model.bind_tools([by_name[WRITE_TOOL]])
 
     async def decide(state: SupervisorState) -> dict:
         evidence = format_evidence(state.get("findings", []))
         if "eligibility" in state:
             evidence += "\n" + format_eligibility(state["eligibility"])
-        question = HumanMessage(f"Request: {state['request']}\n\nEvidence:\n{evidence}")
-        reply = await model.ainvoke([SystemMessage(DECIDE_PROMPT), question])
-        trace("decide", "answered")
-        return {"messages": [question, reply]}
+        history = state.get("messages", [])
+        new = [] if history else [HumanMessage(f"Request: {state['request']}\n\nEvidence:\n{evidence}")]
+        # The prompt alone didn't always stop it from filing for one of two people with the same name.
+        caller = model if state.get("ambiguous") else decider
+        reply = await caller.ainvoke([SystemMessage(DECIDE_PROMPT), *history, *new])
+        trace("decide", "asks to file a request" if reply.tool_calls else "answered")
+        return {"messages": [*new, reply]}
+
+    def after_decide(state: SupervisorState) -> str:
+        return "review" if state["messages"][-1].tool_calls else END
+
+    # On resume this node runs again from its first line, so it must not call a model or change anything.
+    def review(state: SupervisorState) -> Command[Literal["act"]]:
+        for call in state["messages"][-1].tool_calls:
+            if call["name"] != WRITE_TOOL:
+                continue
+            decision = interrupt({"question": "Approve this access request?", "request": call["args"]})
+            if decision != {"action": "approve"}:
+                raise ValueError(f"unknown decision: {decision!r}")
+            trace("review", "approved")
+        return Command(goto="act")
 
     graph = StateGraph(SupervisorState)
     graph.add_node("plan", plan)
     graph.add_node("worker", worker)
     graph.add_node("check_role", check_role)
     graph.add_node("decide", decide)
+    graph.add_node("review", review)
+    # A failed call becomes a message, so decide can tell the employee instead of the run crashing.
+    graph.add_node("act", ToolNode([by_name[WRITE_TOOL]], handle_tool_errors=True))
     graph.add_edge(START, "plan")
     graph.add_conditional_edges("plan", dispatch, ["worker", "decide"])
     graph.add_edge("worker", "check_role")
     graph.add_edge("check_role", "decide")
-    graph.add_edge("decide", END)
+    graph.add_conditional_edges("decide", after_decide, ["review", END])
+    graph.add_edge("act", "decide")
     return graph.compile(checkpointer=checkpointer)
+
+
+def ask_approval(proposal: dict) -> bool:
+    print(f"\n{proposal['question']}")
+    for name, value in proposal["request"].items():
+        print(f"  {name}: {value}")
+    return input("[a]pprove, or anything else to stop: ").strip().lower() in ("a", "approve")
 
 
 async def run(request: str) -> None:
     config = load_config()
     tools = await load_tools(config["MCP_SERVER_URL"])
-    graph = build_graph(get_model(config), tools)
-    result = await graph.ainvoke({"request": request})
+    graph = build_graph(get_model(config), tools, InMemorySaver())
+    thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    result = await graph.ainvoke({"request": request}, thread)
+    while result.get("__interrupt__"):
+        if not ask_approval(result["__interrupt__"][0].value):
+            print("\nNot approved. Nothing was filed.")
+            return
+        result = await graph.ainvoke(Command(resume={"action": "approve"}), thread)
     print(f"\n{result['messages'][-1].text}")
 
 
