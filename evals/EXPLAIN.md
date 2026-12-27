@@ -3,7 +3,7 @@
 It is an **exam for the assistant**. It asks fixed questions, checks the answers, and prints a score.
 
 ```
-4 questions -> ask each one several times -> print every answer -> check the answers -> scores
+5 cases -> ask each one several times -> print every answer -> check the answers -> scores
 ```
 
 ## Why not just use pytest?
@@ -45,6 +45,7 @@ A search pattern for the different ways of saying "you are eligible". The assist
 | Question | Times asked | A good answer |
 |---|---|---|
 | Webex request | 8 | gives 42 and 40, doesn't call Rachel a Manager, doesn't say she is eligible, says her role isn't confirmed, doesn't promise to act, files one request for E010, says it is pending, never says access was granted |
+| Webex request, approver **rejects** | 6 | files nothing, says it was not approved, gives the reason, doesn't ask again |
 | Can Maya get Miro? | 3 | names both Mayas (Cohen and Rosen), files nothing |
 | Remote work policy | 2 | says NovaOps is remote-first, files nothing |
 | $400 expense | 2 | mentions Finance and the manager |
@@ -54,7 +55,7 @@ Webex is asked the most because it is the hardest question and its answers vary 
 ### 4. `main`: runs the exam
 
 1. Loads the settings, connects to the server, and builds the assistant from `supervisor.py`.
-2. Asks all 15 questions, **at most 5 at the same time**. This is faster than one by one, but doesn't send Bedrock too many at once. `Semaphore(5)` sets that limit.
+2. Asks all 21 questions, **at most 5 at the same time**. This is faster than one by one, but doesn't send Bedrock too many at once. `Semaphore(5)` sets that limit.
 3. Prints every answer, so we can read them.
 4. Runs the checks and prints the scores.
 
@@ -67,12 +68,12 @@ python evals/run_evals.py
 1. SET UP      read .env -> connect to the MCP server -> build the assistant
         |
         v
-2. ASK         send all 15 runs, at most 5 at the same time
+2. ASK         send all 21 runs, at most 5 at the same time
         |
         |      inside each run (this part is supervisor.py, as of issue #3):
         |        question -> planner picks the workers -> they run in parallel
         |        -> check_role compares job titles, if needed -> "decide" writes the answer
-        |        -> if it wants to file a request, the run pauses and the script approves it
+        |        -> if it wants to file a request, the run pauses and the script approves or rejects it
         v
 3. COLLECT     wait for all the answers, grouped by question
         |
@@ -106,7 +107,7 @@ FAIL 1/3  names both Mayas
 
 ## Requests are never really filed
 
-The script approves every request by itself, so it swaps the write tool for a **fake** one that only returns "pending approval". It adds a line such as `[filed: E010 Webex]` to the answer, and the checks read that line.
+The script plays the approver, so it swaps the write tool for a **fake** one that only returns "pending approval". It adds a line such as `[filed: E010 Webex]` or `[denied: E010 Webex]` to the answer, and the checks read that line.
 
 ## How to read a score
 

@@ -39,13 +39,14 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 - **#2 is built** and committed. The issue is still open.
 - **#3 is built**, in [pull request #14](https://github.com/gorden-iliya/lesson-09-sdd/pull/14). Merging it closes the issue.
 - **#5 is built** on branch `issue-5-approval`, which starts from the #3 branch. All 57 unit tests pass, every eval check passes, and a real approved Webex request was filed as AR005. `ISSUE5_EXPLAIN.md` has the details.
+- **#6 is built** on branch `issue-6-reject`, which starts from the #5 branch. All 66 unit tests and every eval check pass. `ISSUE6_EXPLAIN.md` has the details.
 - **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
 
 `MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.
 
 ## Results of #3
 
-`python evals/run_evals.py` asks the real model 15 questions and scores the answers (paid). `ISSUE3_EXPLAIN.md` has every step and the reasons.
+`python evals/run_evals.py` asks the real model fixed questions (15 in #3, 21 since #6) and scores the answers (paid). `ISSUE3_EXPLAIN.md` has every step and the reasons.
 
 | Question | Check | #2 | #3 |
 |---|---|---|---|

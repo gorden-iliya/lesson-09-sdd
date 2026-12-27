@@ -10,6 +10,7 @@ REQUEST = {"request": "I'm E010 and Webex says I'm not licensed"}
 ARGS = {"employee_id": "E010", "software": "Webex", "business_justification": "Needs meetings"}
 THREAD = {"configurable": {"thread_id": "test"}}
 APPROVE = Command(resume={"action": "approve"})
+REJECT = Command(resume={"action": "reject", "reason": "No budget"})
 
 
 def start(filed, *replies):
@@ -56,6 +57,56 @@ async def test_every_request_needs_its_own_approval():
     assert filed == []
     await graph.ainvoke(APPROVE, THREAD)
     assert sorted(software for _, software, _ in filed) == ["Miro", "Webex"]
+
+
+def tool_results(result):
+    return {m.tool_call_id: m.text for m in result["messages"] if isinstance(m, ToolMessage)}
+
+
+async def test_a_rejection_files_nothing_and_the_employee_gets_an_answer():
+    filed = []
+    model, graph = start(filed, tool_call("create_access_request", **ARGS), "Not approved: No budget.")
+    await graph.ainvoke(REQUEST, THREAD)
+    result = await graph.ainvoke(REJECT, THREAD)
+    assert filed == []
+    assert tool_results(result) == {"call-1": "DENIED by approver: No budget"}
+    assert "DENIED by approver: No budget" in model.prompts[-1][-1].text  # decide saw the reason
+    assert "__interrupt__" not in result
+    assert result["messages"][-1].text == "Not approved: No budget."
+
+
+@pytest.mark.parametrize("decision", [{"action": "reject"}, {"action": "reject", "reason": "  "}])
+async def test_a_rejection_without_a_reason_says_so(decision):
+    _, graph = start([], tool_call("create_access_request", **ARGS), "answer")
+    await graph.ainvoke(REQUEST, THREAD)
+    result = await graph.ainvoke(Command(resume=decision), THREAD)
+    assert tool_results(result) == {"call-1": "DENIED by approver: no reason given"}
+
+
+@pytest.mark.parametrize("first, second, software", [
+    (APPROVE, REJECT, ["Webex"]), (REJECT, APPROVE, ["Miro"]), (REJECT, REJECT, []),
+])
+async def test_only_the_approved_one_of_two_requests_is_filed(first, second, software):
+    filed = []
+    both = tool_call("create_access_request", "1", **ARGS)
+    both.tool_calls.append({"name": "create_access_request", "args": {**ARGS, "software": "Miro"}, "id": "2", "type": "tool_call"})
+    _, graph = start(filed, both, "done")
+    await graph.ainvoke(REQUEST, THREAD)
+    await graph.ainvoke(first, THREAD)
+    result = await graph.ainvoke(second, THREAD)
+    assert [name for _, name, _ in filed] == software
+    assert set(tool_results(result)) == {"1", "2"}  # every call got a result
+    assert result["messages"][-1].text == "done"
+
+
+@pytest.mark.parametrize("typed, decision", [
+    (["a"], {"action": "approve"}),
+    (["r", "No budget"], {"action": "reject", "reason": "No budget"}),
+    (["", "yes", "Reject", "No budget"], {"action": "reject", "reason": "No budget"}),
+])
+def test_the_cli_asks_again_until_the_answer_is_clear(monkeypatch, typed, decision):
+    monkeypatch.setattr("builtins.input", lambda _: typed.pop(0))
+    assert supervisor.ask_approval({"question": "Approve?", "request": ARGS}) == decision
 
 
 async def test_an_unknown_decision_files_nothing():

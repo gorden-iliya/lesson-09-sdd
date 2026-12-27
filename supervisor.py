@@ -19,7 +19,7 @@ from dotenv import find_dotenv, load_dotenv
 from langchain.agents import create_agent
 from langchain_aws import ChatBedrockConverse
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.memory import InMemorySaver
@@ -156,6 +156,9 @@ DECIDE_PROMPT = (
     "the seat limit, and, if the [eligibility] line says not confirmed, that you couldn't confirm that their "
     "role includes the software. never say that access was granted or that someone will notify or contact "
     "them, and don't call it again. if it failed, say that no request was filed.\n"
+    "- if the result says DENIED, a person rejected the request. tell the employee that it was not approved, "
+    "the reason exactly as given, and that no request was filed. don't call the tool again, and don't guess "
+    "a reason if none was given.\n"
     "- you can't create tickets, contact anyone or change records, so never say that you did, will or need "
     "to, and don't offer to. tell the employee what they can do themselves.\n"
     "- take the employee's job title only from the records report, never from a policy. if it isn't "
@@ -377,15 +380,25 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
         return "review" if state["messages"][-1].tool_calls else END
 
     # On resume this node runs again from its first line, so it must not call a model or change anything.
-    def review(state: SupervisorState) -> Command[Literal["act"]]:
+    def review(state: SupervisorState) -> Command[Literal["act", "decide"]]:
+        allowed, denials = [], []
         for call in state["messages"][-1].tool_calls:
             if call["name"] != WRITE_TOOL:
+                allowed.append(call)
                 continue
             decision = interrupt({"question": "Approve this access request?", "request": call["args"]})
-            if decision != {"action": "approve"}:
+            action = decision.get("action")
+            if action == "approve":
+                allowed.append(call)
+            elif action == "reject":
+                reason = decision.get("reason", "").strip() or "no reason given"
+                # Every tool call needs a result, or the next model call rejects the conversation.
+                denials.append(ToolMessage(f"DENIED by approver: {reason}", tool_call_id=call["id"]))
+            else:
                 raise ValueError(f"unknown decision: {decision!r}")
-            trace("review", "approved")
-        return Command(goto="act")
+        trace("review", f"{len(allowed)} approved, {len(denials)} rejected")
+        # Only the approved calls are sent, because on the full state ToolNode would run them all.
+        return Command(update={"messages": denials}, goto=Send("act", allowed) if allowed else "decide")
 
     graph = StateGraph(SupervisorState)
     graph.add_node("plan", plan)
@@ -404,11 +417,16 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
     return graph.compile(checkpointer=checkpointer)
 
 
-def ask_approval(proposal: dict) -> bool:
+def ask_approval(proposal: dict) -> dict[str, str]:
     print(f"\n{proposal['question']}")
     for name, value in proposal["request"].items():
         print(f"  {name}: {value}")
-    return input("[a]pprove, or anything else to stop: ").strip().lower() in ("a", "approve")
+    while True:
+        answer = input("[a]pprove or [r]eject: ").strip().lower()
+        if answer in ("a", "approve"):
+            return {"action": "approve"}
+        if answer in ("r", "reject"):
+            return {"action": "reject", "reason": input("Reason for the employee: ")}
 
 
 async def run(request: str) -> None:
@@ -418,10 +436,8 @@ async def run(request: str) -> None:
     thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
     result = await graph.ainvoke({"request": request}, thread)
     while result.get("__interrupt__"):
-        if not ask_approval(result["__interrupt__"][0].value):
-            print("\nNot approved. Nothing was filed.")
-            return
-        result = await graph.ainvoke(Command(resume={"action": "approve"}), thread)
+        decision = ask_approval(result["__interrupt__"][0].value)
+        result = await graph.ainvoke(Command(resume=decision), thread)
     print(f"\n{result['messages'][-1].text}")
 
 

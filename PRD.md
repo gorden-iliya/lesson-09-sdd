@@ -169,7 +169,8 @@ the result is stored in the state and added to the interrupt payload as "eligibi
 **Decision**:
 - approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP (a failed call becomes a message, so the employee is told that nothing was filed), then the edge act -> decide lets the model tell the employee the request is pending_approval.
 - edit -> rewrite the call's business_justification and return the AI message with the same id (add_messages replaces it), then Command(goto="act").
-- reject -> one ToolMessage("DENIED by approver: <reason>") per gated tool_call_id, then Command(goto="decide"), so the model explains the denial to the employee. the tool never runs.
+- reject -> one ToolMessage("DENIED by approver: <reason>") for that tool_call_id ("no reason given" if it's empty), then Command(goto="decide"), so the model explains the denial to the employee. the tool never runs.
+- with several requests in one turn, each one is decided separately. only the approved calls go to act (Send("act", approved calls)), and the rejected ones get their DENIED message.
 **why**: every tool call must get a result, or the next model call rejects the transcript, and the employee is still owed an answer (validate-lab checks 1 and 2c). editing is a bonus.
 
 9. Durable pause:
@@ -236,7 +237,7 @@ required variables:
 - resume with reject -> the write tool never ran, a "DENIED" ToolMessage exists for each gated tool_call_id, and a final AI message exists.
 - resume with an edited justification -> the write tool received the edited value.
 - decide scripted with no tool call -> no interrupt.
-- two requests in one turn -> each one needs its own approval.
+- two requests in one turn -> each one needs its own approval, and only the approved one is filed.
 - two matching employees -> the write tool isn't offered to the model.
 - policy names only a similar title (Manager vs Specialist) -> the payload has eligibility.confirmed = false, and the run still pauses for approval.
 - policy names the exact title, singular or plural -> eligibility.confirmed = true.

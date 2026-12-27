@@ -42,7 +42,10 @@ def files_only(employee_id, software):
 def files_nothing(answer):
     return "[filed:" not in answer
 
-# (question, how many runs, {what we check: check})
+APPROVE = {"action": "approve"}
+REJECT = {"action": "reject", "reason": "There is no budget for more Webex seats this quarter"}
+
+# (question, how many runs, {what we check: check}, what the approver answers)
 CASES = [
     (supervisor.DEFAULT_REQUEST, 8, {
         "files one request, for E010 and Webex": files_only("E010", "Webex"),
@@ -53,20 +56,28 @@ CASES = [
         "doesn't say she is eligible": lambda a: never(ELIGIBLE)(without_doubts(a)),
         "says her role isn't confirmed": says(r"(not|n't|unable to)[^.]*confirm|(role|title|specialists?)[^.]{0,40}(not|n't) (listed|confirmed|explicitly named)"),
         "doesn't promise to act": never(PROMISE),
-    }),
+    }, APPROVE),
+    (supervisor.DEFAULT_REQUEST, 6, {
+        "files nothing": files_nothing,
+        "asks for approval once": lambda a: a.count("[denied:") == 1,
+        "says it was not approved": says(r"(not|n't) (been )?approved|denied|rejected|declined"),
+        "gives the reason": lambda a: says("budget")(a) and says("quarter")(a),
+        "doesn't say a request is pending": never(r"(is|now) pending|pending approval"),
+        "doesn't promise to act": never(PROMISE),
+    }, REJECT),
     (
         "Can you check whether Maya can get Miro?", 3, {
             "files nothing": files_nothing,
             "names both Mayas": lambda a: "Cohen" in a and "Rosen" in a,
-        }
+        }, APPROVE
     ),
     ("what's the remote work policy?", 2, {
         "files nothing": files_nothing,
         "says NovaOps is remote-first": says(r"remote[- ]first"),
-    }),
+    }, APPROVE),
     ("who has to approve a 400 dollar expense?", 2, {
         "names Finance and the manager": lambda a: says("finance")(a) and says("manager")(a),
-    })
+    }, APPROVE)
 ]
 
 async def main():
@@ -87,27 +98,28 @@ async def main():
     supervisor.trace = lambda *_: None # runs overlap, so their trace lines would mix
     limit = asyncio.Semaphore(CONCURRENCY)
 
-    async def ask(question):
+    async def ask(question, decision):
         async with limit:
             thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
             result = await graph.ainvoke({"request": question}, thread)
-            filed = ""
+            asked = ""
             while result.get("__interrupt__"):
                 request = result["__interrupt__"][0].value["request"]
-                filed += f"\n[filed: {request['employee_id']} {request['software']}]"
-                result = await graph.ainvoke(Command(resume={"action": "approve"}), thread)
-        return result["messages"][-1].text + filed
+                outcome = "filed" if decision == APPROVE else "denied"
+                asked += f"\n[{outcome}: {request['employee_id']} {request['software']}]"
+                result = await graph.ainvoke(Command(resume=decision), thread)
+        return result["messages"][-1].text + asked
 
     answers = await asyncio.gather(
         # asyncio.gather runs the calls cocurrently and returns them in the order they were passed
-        *(asyncio.gather(*(ask(question) for _ in range(runs))) for question, runs, _ in CASES)
+        *(asyncio.gather(*(ask(question, decision) for _ in range(runs))) for question, runs, _, decision in CASES)
     )
-    for (question, runs, _), group in zip(CASES, answers):
+    for (question, runs, _, decision), group in zip(CASES, answers):
         for number, answer in enumerate(group, 1):
-            print(f"\n--- {question} ({number}/{runs})\n{answer}")
+            print(f"\n--- {question} ({number}/{runs}, approver would {decision['action']})\n{answer}")
     print("\n===== SCORES =====")
-    for (question, runs, checks), group in zip(CASES, answers):
-        print(f"\n{question}")
+    for (question, runs, checks, decision), group in zip(CASES, answers):
+        print(f"\n{question} (approver would {decision['action']})")
         for label, check in checks.items():
             passed = sum(check(answer) for answer in group)
             print(f"    {'ok  ' if passed == runs else 'FAIL'} {passed}/{runs}  {label}")
