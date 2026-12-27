@@ -103,6 +103,8 @@ async def test_only_the_approved_one_of_two_requests_is_filed(first, second, sof
     (["a"], {"action": "approve"}),
     (["r", "No budget"], {"action": "reject", "reason": "No budget"}),
     (["", "yes", "Reject", "No budget"], {"action": "reject", "reason": "No budget"}),
+    (["e", " Customer calls "], {"action": "edit", "business_justification": "Customer calls"}),
+    (["e", "  ", "a"], {"action": "approve"}),
 ])
 def test_the_cli_asks_again_until_the_answer_is_clear(monkeypatch, typed, decision):
     monkeypatch.setattr("builtins.input", lambda _: typed.pop(0))
@@ -154,6 +156,43 @@ def test_a_failed_or_missing_report_is_shown_as_such():
     text = supervisor.format_proposal(proposal(evidence=[{"agent": "records", "error": "throttled"}]))
     assert "FAILED: throttled" in text
     assert "not checked" in text
+
+
+EDIT = Command(resume={"action": "edit", "business_justification": "Customer calls"})
+
+
+async def test_an_edit_files_once_with_the_new_justification():
+    filed = []
+    model, graph = start(filed, tool_call("create_access_request", **ARGS), "AR005 is pending approval.")
+    paused = await graph.ainvoke(REQUEST, THREAD)
+    result = await graph.ainvoke(EDIT, THREAD)
+    assert filed == [("E010", "Webex", "Customer calls")]
+
+    proposals = [m for m in result["messages"] if getattr(m, "tool_calls", None)]
+    assert [m.id for m in proposals] == [paused["messages"][-1].id]  # replaced, not added
+    assert proposals[0].tool_calls[0]["args"] == {**ARGS, "business_justification": "Customer calls"}
+    assert len(model.prompts[-1]) == 4  # system, question, edited proposal, result
+
+
+async def test_editing_one_request_leaves_the_other_alone():
+    filed = []
+    both = tool_call("create_access_request", "1", **ARGS)
+    both.tool_calls.append({"name": "create_access_request", "args": {**ARGS, "software": "Miro"}, "id": "2", "type": "tool_call"})
+    _, graph = start(filed, both, "done")
+    await graph.ainvoke(REQUEST, THREAD)
+    await graph.ainvoke(EDIT, THREAD)
+    result = await graph.ainvoke(REJECT, THREAD)
+    assert filed == [("E010", "Webex", "Customer calls")]
+    assert set(tool_results(result)) == {"1", "2"}
+
+
+async def test_an_empty_edit_files_nothing():
+    filed = []
+    _, graph = start(filed, tool_call("create_access_request", **ARGS))
+    await graph.ainvoke(REQUEST, THREAD)
+    with pytest.raises(ValueError, match="unknown decision"):
+        await graph.ainvoke(Command(resume={"action": "edit", "business_justification": " "}), THREAD)
+    assert filed == []
 
 
 async def test_an_unknown_decision_files_nothing():

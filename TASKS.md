@@ -42,6 +42,8 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 - **#6 is built** on branch `issue-6-reject`, which starts from the #5 branch. All 66 unit tests and every eval check pass. `ISSUE6_EXPLAIN.md` has the details.
 - **#7 is built** on branch `issue-7-approver-view`, which starts from the #6 branch. All 71 unit tests pass. The evals had one miss: 1 of 8 Webex answers promised "you'll be notified". `ISSUE7_EXPLAIN.md` has the details. The results of the real runs are in a comment on the issue.
 - **#9 is built** on branch `issue-9-resume`, which starts from the #7 branch. All 76 unit tests pass, and a killed program was resumed for real. `ISSUE9_EXPLAIN.md` has the details.
+- **#8 is built** on branch `issue-8-edit`, which starts from the #9 branch. All 81 unit tests pass. `ISSUE8_EXPLAIN.md` has the details.
+- **Known problem:** the final answer sometimes leaves out that the role isn't confirmed, or promises "you'll be notified". The prompt rules don't fully fix it.
 - **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
 
 `MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.

@@ -390,9 +390,11 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
     def review(state: SupervisorState) -> Command[Literal["act", "decide"]]:
         # No check result means that nobody confirmed the role, so the approver must see the warning.
         eligibility = state.get("eligibility") or Eligibility(confirmed=False, employee_title="", policy_titles=[])
-        allowed, denials = [], []
-        for call in state["messages"][-1].tool_calls:
+        proposal = state["messages"][-1]
+        calls, allowed, denials = [], [], []
+        for call in proposal.tool_calls:
             if call["name"] != WRITE_TOOL:
+                calls.append(call)
                 allowed.append(call)
                 continue
             decision = interrupt({
@@ -402,6 +404,11 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
                 "evidence": state.get("findings", []),
             })
             action = decision.get("action")
+            justification = decision.get("business_justification", "").strip()
+            if action == "edit" and justification:
+                call = {**call, "args": {**call["args"], "business_justification": justification}}
+                action = "approve"
+            calls.append(call)
             if action == "approve":
                 allowed.append(call)
             elif action == "reject":
@@ -411,8 +418,10 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
             else:
                 raise ValueError(f"unknown decision: {decision!r}")
         trace("review", f"{len(allowed)} approved, {len(denials)} rejected")
+        # Same message ID, so add_messages replaces the proposal and decide sees what was really filed.
+        edited = [proposal.model_copy(update={"tool_calls": calls})] if calls != proposal.tool_calls else []
         # Only the approved calls are sent, because on the full state ToolNode would run them all.
-        return Command(update={"messages": denials}, goto=Send("act", allowed) if allowed else "decide")
+        return Command(update={"messages": [*edited, *denials]}, goto=Send("act", allowed) if allowed else "decide")
 
     graph = StateGraph(SupervisorState)
     graph.add_node("plan", plan)
@@ -456,11 +465,15 @@ def format_proposal(proposal: dict) -> str:
 def ask_approval(proposal: dict) -> dict[str, str]:
     print(f"\n{format_proposal(proposal)}\n")
     while True:
-        answer = input("[a]pprove or [r]eject: ").strip().lower()
+        answer = input("[a]pprove, [r]eject or [e]dit the justification: ").strip().lower()
         if answer in ("a", "approve"):
             return {"action": "approve"}
         if answer in ("r", "reject"):
             return {"action": "reject", "reason": input("Reason for the employee: ")}
+        if answer in ("e", "edit"):
+            justification = input("New justification (this also approves; leave empty to go back): ").strip()
+            if justification:
+                return {"action": "edit", "business_justification": justification}
 
 
 async def run(request: str, resume_id: str | None = None) -> None:
