@@ -11,7 +11,7 @@ import operator
 import os
 import sys
 from dataclasses import dataclass
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 import httpx
 from dotenv import find_dotenv, load_dotenv
@@ -24,6 +24,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Send
+from pydantic import BaseModel, Field, create_model
 
 DEFAULT_REQUEST = "I'm E010 and Webex says I'm not licensed - can you help?"
 
@@ -60,7 +61,10 @@ class WorkerSpec:
 
 WORKER_SPECS: dict[str, WorkerSpec] = {
     "policy": WorkerSpec(
-        description="Company policies: what the rules say and who has to approve something.",
+        description=(
+            "Company policies: what the rules say, which roles get which software, and who has to approve "
+            "something."
+        ),
         tools=("list_policies", "get_policy"),
         prompt=(
             "You are the policy specialist of the NovaOps assistant. List the policies, then fetch the "
@@ -70,13 +74,63 @@ WORKER_SPECS: dict[str, WorkerSpec] = {
             "Report in 2-3 sentences: name each policy, what it says about the request, and any approval "
             "it requires for this kind of access or request. For a software request, name the job titles "
             "the policies list for that software, or say that they list none.\n"
+            "You don't know the employee's job title. Never say or imply that a role, or the access that "
+            "comes with it, is theirs, so don't write \"your role\".\n"
             "Copy job titles, amounts and conditions exactly as written.\n"
             "Report only what the policy text says. If no policy covers the request, say so.\n"
             "Your report goes to a colleague who decides what to do, not to the employee. Don't give "
             "advice, suggest next steps, diagnose the problem or fill in details the policy doesn't state."
         ),
     ),
+    "records": WorkerSpec(
+        description=(
+            "Company records: who an employee is (by ID, email or name), their job title, manager and "
+            "status, and how many seats of a software subscription are in use."
+        ),
+        tools=("get_employee", "check_software_subscription"),
+        prompt=(
+            "You are the records specialist of the NovaOps assistant. Look up every employee and every "
+            "software product the request names, all in one turn.\n"
+            "Report in 2-3 sentences: each matching employee's full name, ID and exact job title, and for "
+            "software the active seats, the seat limit and whether it is over the limit.\n"
+            "If a name matches several employees, list them all and don't pick one.\n"
+            "If the request names no employee and no software, reply only: nothing to look up.\n"
+            "Copy names, titles and numbers exactly as returned. If a lookup finds nothing, say so.\n"
+            "Your report goes to a colleague who decides what to do, not to the employee. Don't give "
+            "advice, diagnose the problem or say whether the employee is eligible to use the software."
+        ),
+    ),
+    "knowledge": WorkerSpec(
+        description=(
+            "IT knowledge base: how-to and troubleshooting articles, e.g. password reset, VPN, MFA, "
+            "laptops, and software login or license problems."
+        ),
+        tools=("search_knowledge_base",),
+        prompt=(
+            "You are the knowledge-base specialist of the NovaOps assistant. Search the IT knowledge base "
+            "once with a short description of the problem.\n"
+            "Report in 2-3 sentences what the relevant articles say, and name them. Ignore results that "
+            "don't fit the request, and guidance an article calls outdated.\n"
+            "Report only what the articles say. If none of them fits, say so.\n"
+            "Your report goes to a colleague who decides what to do, not to the employee, so describe the "
+            "articles and don't address or instruct the employee."
+        ),
+    ),
 }
+
+PLAN_PROMPT = (
+    "You plan the work of the NovaOps assistant. Pick the specialists needed to answer the employee's "
+    "request: every one whose information the answer depends on, and no others. "
+    "If someone can't use a software product or asks for one, the answer always depends on the "
+    "company's policies too: who may have it and who approves it. "
+    "Pick none if the message needs no information, such as a thank-you.\n\nSpecialists:\n"
+)
+
+ROLE_PROMPT = (
+    "Copy job titles from the two reports exactly as written. Fill in the two lists separately: who the "
+    "employee is, and which titles the policies give the software to. Don't judge whether they match. "
+    "Leave a list empty only if the report names no such title."
+)
 
 DECIDE_PROMPT = (
     "You are the decision step of the NovaOps assistant. Answer the employee's request using the "
@@ -86,7 +140,16 @@ DECIDE_PROMPT = (
     "a policy describing what can happen doesn't show that it did happen.\n"
     "- never say that a request exists, is queued or is being handled unless the evidence shows it.\n"
     "- if a specialist failed, say that this information isn't available right now.\n"
-    "- you can't file requests or change records, so never say or imply that you did.\n"
+    "- this reply is all you can do. you can't file requests, create tickets, contact anyone or change "
+    "records, so never say that you did, will or need to, and don't offer to or ask for details to do it. "
+    "tell the employee what they can do themselves.\n"
+    "- take the employee's job title only from the records report, never from a policy. if it isn't "
+    "there, don't state one.\n"
+    "- the [eligibility] line, if there is one, is final. if it says not confirmed, say that you couldn't "
+    "confirm that the employee's role includes the software, and never say or imply that it does or "
+    "that they should have access.\n"
+    "- if a name matches more than one employee, name them all and ask which person is meant.\n"
+    "- if one specialist has the answer, use it, even if another one found nothing.\n"
     "Write directly to the employee, briefly, and don't mention the specialists or the evidence."
 )
 
@@ -97,9 +160,32 @@ class Finding(TypedDict, total=False):
     error: str
 
 
+class RoleCheck(BaseModel):
+    """Job titles copied word for word from the reports."""
+
+    employee_titles: list[str] = Field(
+        description="The job title of every employee in the records report, one entry per employee."
+    )
+    policy_titles: list[str] = Field(
+        description=(
+            "Every job title that gets the requested software according to the policy report, for example "
+            "because it is in that title's standard bundle or baseline access. Include them even if the "
+            "employee has another title. Leave out people who only approve requests."
+        )
+    )
+
+
+class Eligibility(TypedDict):
+    confirmed: bool
+    employee_title: str
+    policy_titles: list[str]
+
+
 class SupervisorState(TypedDict, total=False):
     request: str
+    team: list[str]
     findings: Annotated[list[Finding], operator.add]
+    eligibility: Eligibility
     messages: Annotated[list[AnyMessage], add_messages]
 
 
@@ -149,10 +235,52 @@ async def load_tools(url: str) -> list[BaseTool]:
     return tools
 
 
+def plan_schema() -> type[BaseModel]:
+    """The planner's answer: a list limited to the names in WORKER_SPECS, so a new entry extends it."""
+    return create_model(
+        "Plan",
+        __doc__="The specialists needed for this request.",
+        workers=(list[Literal[tuple(WORKER_SPECS)]], Field(description="Specialist names; empty if none.")),
+    )
+
+
 def format_evidence(findings: list[Finding]) -> str:
+    if not findings:
+        return "(none collected)"
     return "\n".join(
         f"[{f['agent']}] {f['summary']}" if "summary" in f else f"[{f['agent']}] FAILED: {f['error']}"
         for f in findings
+    )
+
+
+def normalize_title(title: str) -> str:
+    return title.strip().lower().removesuffix("s")
+
+
+def compare_titles(check: RoleCheck, records: str, policy: str) -> Eligibility:
+    # The model treats similar titles as equal, so it only copies them and code compares. A title that
+    # isn't in the report was made up, so it doesn't count. Several employees mean we don't know who asks.
+    title = check.employee_titles[0] if len(check.employee_titles) == 1 else ""
+    if normalize_title(title) not in records.lower():
+        title = ""
+    allowed = {normalize_title(t) for t in check.policy_titles if normalize_title(t) in policy.lower()}
+    return {
+        "confirmed": bool(title.strip()) and normalize_title(title) in allowed,
+        "employee_title": title,
+        "policy_titles": check.policy_titles,
+    }
+
+
+def format_eligibility(eligibility: Eligibility) -> str:
+    if not eligibility["employee_title"]:
+        return (
+            "[eligibility] not confirmed: the records don't point to one employee. if several match, first "
+            "name them all with their job titles and ask which one is meant."
+        )
+    verdict = "confirmed" if eligibility["confirmed"] else "not confirmed"
+    return (
+        f"[eligibility] {verdict}: the employee's job title is {eligibility['employee_title']}; "
+        f"the policies name {', '.join(eligibility['policy_titles']) or 'no job titles'} for this software."
     )
 
 
@@ -163,10 +291,20 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
         for name, spec in WORKER_SPECS.items()
     }
 
-    def dispatch(state: SupervisorState) -> list[Send]:
-        team = list(WORKER_SPECS)
-        trace("dispatch", ", ".join(team))
-        return [Send("worker", {"name": name, "request": state["request"]}) for name in team]
+    planner = model.with_structured_output(plan_schema())
+    plan_prompt = PLAN_PROMPT + "\n".join(f"- {name}: {spec.description}" for name, spec in WORKER_SPECS.items())
+
+    async def plan(state: SupervisorState) -> dict:
+        choice = await planner.ainvoke([SystemMessage(plan_prompt), HumanMessage(state["request"])])
+        team = list(dict.fromkeys(choice.workers))
+        trace("plan", f"team: {', '.join(team) or 'nobody'}")
+        return {"team": team}
+
+    def dispatch(state: SupervisorState) -> list[Send] | str:
+        if not state["team"]:
+            return "decide"
+        trace("dispatch", f"{len(state['team'])} in parallel")
+        return [Send("worker", {"name": name, "request": state["request"]}) for name in state["team"]]
 
     async def worker(task: WorkerInput) -> dict:
         name = task["name"]
@@ -186,18 +324,42 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
         trace(name, f"reported: {summary}")
         return {"findings": [{"agent": name, "summary": summary}]}
 
+    role_checker = model.with_structured_output(RoleCheck)
+
+    async def check_role(state: SupervisorState) -> dict:
+        if not {"records", "policy"} <= set(state["team"]):
+            return {}
+        reports = {f["agent"]: f["summary"] for f in state["findings"] if "summary" in f}
+        records, policy = reports.get("records", ""), reports.get("policy", "")
+        check = RoleCheck(employee_titles=[], policy_titles=[])
+        if records and policy:
+            prompt = f"Request: {state['request']}\n\n[records] {records}\n\n[policy] {policy}"
+            try:
+                check = await role_checker.ainvoke([SystemMessage(ROLE_PROMPT), HumanMessage(prompt)])
+            except Exception as exc:  # a failed check means "not confirmed", it must not stop the answer
+                trace("check_role", f"failed: {type(exc).__name__}: {exc}")
+        eligibility = compare_titles(check, records, policy)
+        trace("check_role", format_eligibility(eligibility))
+        return {"eligibility": eligibility}
+
     async def decide(state: SupervisorState) -> dict:
-        evidence = format_evidence(state["findings"])
+        evidence = format_evidence(state.get("findings", []))
+        if "eligibility" in state:
+            evidence += "\n" + format_eligibility(state["eligibility"])
         question = HumanMessage(f"Request: {state['request']}\n\nEvidence:\n{evidence}")
         reply = await model.ainvoke([SystemMessage(DECIDE_PROMPT), question])
         trace("decide", "answered")
         return {"messages": [question, reply]}
 
     graph = StateGraph(SupervisorState)
+    graph.add_node("plan", plan)
     graph.add_node("worker", worker)
+    graph.add_node("check_role", check_role)
     graph.add_node("decide", decide)
-    graph.add_conditional_edges(START, dispatch, ["worker"])
-    graph.add_edge("worker", "decide")
+    graph.add_edge(START, "plan")
+    graph.add_conditional_edges("plan", dispatch, ["worker", "decide"])
+    graph.add_edge("worker", "check_role")
+    graph.add_edge("check_role", "decide")
     graph.add_edge("decide", END)
     return graph.compile(checkpointer=checkpointer)
 

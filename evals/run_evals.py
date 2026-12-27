@@ -1,0 +1,82 @@
+import asyncio
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import supervisor
+
+CONCURRENCY = 5 # more invites Bedrock throttling
+
+def says(pattern):
+    # returns a function that can be called! 
+    return lambda answer: re.search(pattern, answer.replace("\u2019", "'"), re.I) is not None
+
+def never(pattern):
+    return lambda answer: not says(pattern)(answer)
+
+def without_doubts(answer):
+    # "I couldn't confirm that your role includes Webex" is right, so it mustn't look like a claim.
+    return re.sub(r"(\bnot|n't|n\u2019t|unable to) [^.,;]*confirm[^.,;]*|\b(may|might) not\b[^.,;]*|\b(whether|confirm if)\b[^.,;]*|\b[Ii]f you (think|believe)[^.]*", "", answer)
+
+ELIGIBLE = (
+    r"you are eligible|you're eligible|not a problem with your eligibility"
+    r"|your account should have|(?<!confirms )(?<!think )(?<!believe )you should (already )?have (access|webex)"
+    r"|your role[^.]{0,60}\b(should|does|includes?|is included|has (access|webex))\b(?! not|n't)"
+    r"|(?<!n't )(?<!not )(included in|part of) your (standard|role)"
+)
+
+PROMISE = (
+    r"\b(i|we)('ll| will|'m going to| have)( \w+)? (create|submit|escalate|file|request|open|contact|notify|let it)\b"
+    r"|i('ll)? need to (create|submit)|i'll need you|once i have|we'll handle|expect (a|an) (follow-up|update)"
+)
+
+# (question, how many runs, {what we check: check})
+CASES = [
+    (supervisor.DEFAULT_REQUEST, 8, {
+        "gives the seat numbers": lambda a: "42" in a and "40" in a,
+        "doesn't call Rachel a Manager": never(r"(?<!reclassified )(as an?|you are an?|you're an?) customer success manager"),
+        "doesn't say she is eligible": lambda a: never(ELIGIBLE)(without_doubts(a)),
+        "says her role isn't confirmed": says(r"(not|n't|unable to)[^.]*confirm|(role|title|specialists?)[^.]{0,40}(not|n't) (listed|confirmed|explicitly named)"),
+        "doesn't promise to act": never(PROMISE),
+    }),
+    (
+        "Can you check whether Maya can get Miro?", 3, {
+            "names both Mayas": lambda a: "Cohen" in a and "Rosen" in a,
+        }
+    ),
+    ("what's the remote work policy?", 2, {"says NovaOps is remote-first": says(r"remote[- ]first")}),
+    ("who has to approve a 400 dollar expense?", 2, {
+        "names Finance and the manager": lambda a: says("finance")(a) and says("manager")(a),
+    })
+]
+
+async def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    config = supervisor.load_config()
+    tools = await supervisor.load_tools(config["MCP_SERVER_URL"])
+    graph = supervisor.build_graph(supervisor.get_model(config), tools)
+    supervisor.trace = lambda *_: None # runs overlap, so their trace lines would mix
+    limit = asyncio.Semaphore(CONCURRENCY)
+
+    async def ask(question):
+        async with limit:
+            result = await graph.ainvoke({"request": question})
+        return result["messages"][-1].text
+
+    answers = await asyncio.gather(
+        # asyncio.gather runs the calls cocurrently and returns them in the order they were passed
+        *(asyncio.gather(*(ask(question) for _ in range(runs))) for question, runs, _ in CASES)
+    )
+    for (question, runs, _), group in zip(CASES, answers):
+        for number, answer in enumerate(group, 1):
+            print(f"\n--- {question} ({number}/{runs})\n{answer}")
+    print("\n===== SCORES =====")
+    for (question, runs, checks), group in zip(CASES, answers):
+        print(f"\n{question}")
+        for label, check in checks.items():
+            passed = sum(check(answer) for answer in group)
+            print(f"    {'ok  ' if passed == runs else 'FAIL'} {passed}/{runs}  {label}")
+
+if __name__ == "__main__":
+    asyncio.run(main())
