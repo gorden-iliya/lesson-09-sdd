@@ -32,9 +32,12 @@ async def test_a_duplicate_pick_runs_once():
 
 
 async def test_an_empty_team_runs_no_specialist():
-    result = await supervisor.build_graph(scripted("hello", team=[]), fake_tools()).ainvoke(REQUEST)
+    model = scripted("hello", team=[])
+    result = await supervisor.build_graph(model, fake_tools()).ainvoke(REQUEST)
     assert not result.get("findings")
     assert result["messages"][-1].text == "hello"
+    assert [prompt[0].text for prompt in model.prompts] == [supervisor.SMALL_TALK_PROMPT]
+    assert model.offered_tools == [[]]  # small talk can't file a request
 
 
 def test_the_plan_accepts_exactly_the_known_specialists():

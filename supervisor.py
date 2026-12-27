@@ -183,6 +183,14 @@ FILED_PROMPT = (
     "evidence has no seat numbers, say that they aren't available right now.\n"
     "Say nothing about what happens next. Don't call any tool."
 )
+SMALL_TALK_PROMPT = (
+    "You are the NovaOps assistant. Reply to the employee's message in one or two short, friendly sentences. "
+    "You can look up company policies, employee and software records and IT help articles, and prepare a "
+    "software access request that a person approves.\n"
+    "Nothing was looked up for this message, so don't state any company facts and don't say that anything was "
+    "done. If the message asks for something specific, ask them to say what they need."
+)
+
 DENIED = "DENIED by approver: "
 
 
@@ -365,9 +373,15 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
 
     def dispatch(state: SupervisorState) -> list[Send] | str:
         if not state["team"]:
-            return "decide"
+            return "answer_directly"
         trace("dispatch", f"{len(state['team'])} in parallel")
         return [Send("worker", {"name": name, "request": state["request"]}) for name in state["team"]]
+
+    async def answer_directly(state: SupervisorState) -> dict:
+        question = HumanMessage(state["request"])
+        reply = await model.ainvoke([SystemMessage(SMALL_TALK_PROMPT), question])
+        trace("answer_directly", "answered")
+        return {"messages": [question, reply]}
 
     async def worker(task: WorkerInput) -> dict:
         name = task["name"]
@@ -469,6 +483,7 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
 
     graph = StateGraph(SupervisorState)
     graph.add_node("plan", plan)
+    graph.add_node("answer_directly", answer_directly)
     graph.add_node("worker", worker)
     graph.add_node("check_role", check_role)
     graph.add_node("decide", decide)
@@ -476,7 +491,8 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
     # A failed call becomes a message, so decide can tell the employee instead of the run crashing.
     graph.add_node("act", ToolNode([by_name[WRITE_TOOL]], handle_tool_errors=True))
     graph.add_edge(START, "plan")
-    graph.add_conditional_edges("plan", dispatch, ["worker", "decide"])
+    graph.add_conditional_edges("plan", dispatch, ["worker", "answer_directly"])
+    graph.add_edge("answer_directly", END)
     graph.add_edge("worker", "check_role")
     graph.add_edge("check_role", "decide")
     graph.add_conditional_edges("decide", after_decide, ["review", END])

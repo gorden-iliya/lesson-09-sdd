@@ -54,7 +54,7 @@ a specialist that fails returns an error finding instead of failing the whole su
 - review: when decide asks for create_access_request, the graph calls interrupt() with the proposed arguments and the evidence behind them. the human approves, rejects with a reason, or approves with an edited justification. approve runs the tool over MCP; reject sends a denial back to decide, where code tells the employee.
 - the graph is compiled with a persistent SQLite checkpointer, so a paused run survives a process restart and is resumed by its thread_id.
 - runs as: python supervisor.py (the Webex case by default), python supervisor.py "<request>", python supervisor.py --resume <thread_id>, and python supervisor.py --compare "<request>" (a single-agent cost comparison).
-- labeled trace lines show the path: [plan], [dispatch], [records], [policy], [knowledge], [decide], [review], [act].
+- labeled trace lines show the path: [plan], [dispatch], [records], [policy], [knowledge], [answer_directly], [decide], [review], [act].
 
 ## User Stories
 
@@ -123,7 +123,7 @@ eligibility (is this role allowed this software, and who approves) is checked by
 
 2. Team selection:
 **Decision**: per request, by a planner model call with with_structured_output(Plan). Plan.workers is a list of Literal worker names derived from WORKER_SPECS, and may be empty. the planner prompt lists each worker by its WORKER_SPECS description, which states what its tools can actually answer. it also has one rule: a question about using or getting software always depends on the policies too. without that rule and a records description that mentions the job title, the planner skipped policy in the Webex case every time.
-duplicate names are removed. an empty team routes to answer_directly.
+duplicate names are removed. an empty team routes to answer_directly, which makes one model call with its own short prompt and no tools, so small talk can't file a request.
 **why**: validate-lab check 1 (a dynamic, structured choice) and check 3 (the team fits the request).
 deriving the schema and the prompt from one table makes a new specialist a one-entry change (bonus).
 the empty team avoids fanning out for small talk (bonus)
@@ -221,7 +221,7 @@ required variables:
 3. Planner and dispatch: unit tests:
 - a scripted plan of ["records", "policy"] -> exactly two Sends, both to "worker", with the right names.
 - a plan with a duplicate name -> one Send per name
-- an empty plan -> routes to answer_directly, and no worker runs.
+- an empty plan -> routes to answer_directly, no worker runs, and no tool is offered.
 - Plan's Literal contains exactly the keys of WORKER_SPECS.
 **why**: validate-lab check 1 and the "no specialist needed" bonus.
 

@@ -44,6 +44,7 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 - **#9 is built** on branch `issue-9-resume`, which starts from the #7 branch. All 76 unit tests pass, and a killed program was resumed for real. `ISSUE9_EXPLAIN.md` has the details.
 - **#8 is built** on branch `issue-8-edit`, which starts from the #9 branch. All 81 unit tests pass. `ISSUE8_EXPLAIN.md` has the details.
 - **The final answer is fixed** on branch `fix-final-answer`, which starts from the #8 branch. Code writes the facts, so the model can't leave them out. All 84 unit tests and all evals pass. `FINAL_ANSWER_EXPLAIN.md` has the details.
+- **#4 is built** on branch `issue-4-small-talk`, which starts from the `fix-final-answer` branch. All 84 unit tests pass. `ISSUE4_EXPLAIN.md` has the details.
 - **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
 
 `MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.
