@@ -22,13 +22,13 @@ async def test_a_paused_run_survives_a_restart(tmp_path):
         graph = supervisor.build_graph(first_run(tool_call("create_access_request", **ARGS)), fake_tools(filed), saver)
         await graph.ainvoke({"request": "Webex"}, THREAD)
 
-    after_restart = scripted("AR005 is pending approval.")
+    after_restart = scripted("42 of 40 seats.")
     async with AsyncSqliteSaver.from_conn_string(db) as saver:
         graph = supervisor.build_graph(after_restart, fake_tools(filed), saver)
         assert filed == []
         result = await graph.ainvoke(APPROVE, THREAD)
     assert filed == [("E010", "Webex", "Needs meetings")]
-    assert result["messages"][-1].text == "AR005 is pending approval."
+    assert result["messages"][-1].text.startswith("Request AR005 for Webex is filed.")
     assert len(after_restart.prompts) == 1  # only the final answer: the workers don't run again
 
 
@@ -84,10 +84,10 @@ async def test_the_printed_id_resumes_the_same_request(cli, capsys):
     assert cli.filed == []
     case = re.search(r"--resume (case-\d{8}-\d{6})", out)[1]
 
-    await cli(scripted("AR005 is pending approval."), ["a"], case)
+    await cli(scripted("42 of 40 seats."), ["a"], case)
     out = capsys.readouterr().out
     assert "Approve this access request?" in out
-    assert "AR005 is pending approval." in out
+    assert "Request AR005 for Webex is filed." in out
     assert len(cli.filed) == 1
 
     with pytest.raises(SystemExit, match="isn't waiting for approval"):

@@ -34,4 +34,4 @@ review --PAUSE--> approve ------------> act (files it) --> decide --> answer
 
 ## Known problem, not caused by #8
 
-The final answer doesn't always follow the prompt. In the 4 real-model runs, 1 said "you'll be notified", which nothing does, and 2 didn't tell the employee that their role isn't confirmed. The approver always sees that warning. Idea: let code add the fixed facts to the answer.
+The final answer doesn't always follow the prompt. In the 4 real-model runs, 1 said "you'll be notified", which nothing does, and 2 didn't tell the employee that their role isn't confirmed. The approver always sees that warning. Fixed afterwards, see `FINAL_ANSWER_EXPLAIN.md`.

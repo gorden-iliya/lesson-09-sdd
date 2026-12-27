@@ -8,6 +8,7 @@ Run:
 
 import argparse
 import asyncio
+import json
 import operator
 import os
 import sys
@@ -22,7 +23,7 @@ from dotenv import find_dotenv, load_dotenv
 from langchain.agents import create_agent
 from langchain_aws import ChatBedrockConverse
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -159,13 +160,6 @@ DECIDE_PROMPT = (
     "or the subscription is full: you don't decide about access, a person reviews every request. call it "
     "once, without announcing it, and put the need and the seat status in the justification.\n"
     "- don't call it for a question that only asks for information, or if a name matches several employees.\n"
-    "- after it returns, tell the employee the request ID, that it is pending approval, the active seats and "
-    "the seat limit, and, if the [eligibility] line says not confirmed, that you couldn't confirm that their "
-    "role includes the software. never say that access was granted or that someone will notify or contact "
-    "them, and don't call it again. if it failed, say that no request was filed.\n"
-    "- if the result says DENIED, a person rejected the request. tell the employee that it was not approved, "
-    "the reason exactly as given, and that no request was filed. don't call the tool again, and don't guess "
-    "a reason if none was given.\n"
     "- you can't create tickets, contact anyone or change records, so never say that you did, will or need "
     "to, and don't offer to. tell the employee what they can do themselves.\n"
     "- take the employee's job title only from the records report, never from a policy. if it isn't "
@@ -178,6 +172,18 @@ DECIDE_PROMPT = (
     "- if one specialist has the answer, use it, even if another one found nothing.\n"
     "Write directly to the employee, briefly, and don't mention the specialists or the evidence."
 )
+
+
+# After a request is filed, code writes the facts and the model only adds the seat numbers. The prompt doesn't
+# include the text written by code, because the model repeated it.
+FILED_PROMPT = (
+    "You write one sentence for an employee whose software request was just filed. They already know the "
+    "request ID, its status and whether their role is confirmed, so don't mention those.\n"
+    "Write only how many seats of the software are active and what the seat limit is, from the evidence. If the "
+    "evidence has no seat numbers, say that they aren't available right now.\n"
+    "Say nothing about what happens next. Don't call any tool."
+)
+DENIED = "DENIED by approver: "
 
 
 class Finding(TypedDict, total=False):
@@ -311,6 +317,36 @@ def format_eligibility(eligibility: Eligibility) -> str:
     )
 
 
+def was_filed(message: AnyMessage) -> bool:
+    return isinstance(message, ToolMessage) and message.status == "success" and not message.text.startswith(DENIED)
+
+
+def format_outcome(messages: list[AnyMessage], eligibility: Eligibility | None) -> str:
+    """What happened to each request. Code writes this, because the model sometimes left facts out."""
+    calls = {call["id"]: call["args"] for m in messages if isinstance(m, AIMessage) for call in m.tool_calls}
+    lines = []
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            continue
+        software = calls[message.tool_call_id].get("software", "the software")
+        if message.text.startswith(DENIED):
+            reason = message.text.removeprefix(DENIED).rstrip(".")
+            lines.append(f"Your request for {software} was not approved, and nothing was filed. Reason: {reason}.")
+            continue
+        if message.status == "error":
+            lines.append(f"Your request for {software} couldn't be filed because of an error.")
+            continue
+        try:
+            record = json.loads(message.text)
+        except ValueError:
+            record = {}
+        status = record.get("status", "pending_approval").replace("_", " ")
+        lines.append(f"Request {record.get('request_id', '(no ID)')} for {software} is filed. Status: {status}.")
+        if eligibility and not eligibility["confirmed"] and eligibility["employee_title"]:
+            lines.append(f"I couldn't confirm that your role, {eligibility['employee_title']}, includes {software}.")
+    return "\n".join(lines)
+
+
 def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
     by_name = {tool.name: tool for tool in tools}
     specialists = {
@@ -379,7 +415,15 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
         new = [] if history else [HumanMessage(f"Request: {state['request']}\n\nEvidence:\n{evidence}")]
         # The prompt alone didn't always stop it from filing for one of two people with the same name.
         caller = model if state.get("ambiguous") else decider
-        reply = await caller.ainvoke([SystemMessage(DECIDE_PROMPT), *history, *new])
+        outcome = format_outcome(history, state.get("eligibility"))
+        if outcome and not any(map(was_filed, history)):
+            # No model call: it added reasons that the approver never gave.
+            trace("decide", "answered")
+            return {"messages": [*new, AIMessage(f"{outcome}\n\nIf you still need it, please talk to your manager.")]}
+        prompt = FILED_PROMPT if outcome else DECIDE_PROMPT
+        reply = await caller.ainvoke([SystemMessage(prompt), *history, *new])
+        if outcome and not reply.tool_calls:
+            reply = reply.model_copy(update={"content": f"{outcome}\n\n{reply.text}".strip()})
         trace("decide", "asks to file a request" if reply.tool_calls else "answered")
         return {"messages": [*new, reply]}
 
@@ -414,7 +458,7 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
             elif action == "reject":
                 reason = decision.get("reason", "").strip() or "no reason given"
                 # Every tool call needs a result, or the next model call rejects the conversation.
-                denials.append(ToolMessage(f"DENIED by approver: {reason}", tool_call_id=call["id"]))
+                denials.append(ToolMessage(f"{DENIED}{reason}", tool_call_id=call["id"]))
             else:
                 raise ValueError(f"unknown decision: {decision!r}")
         trace("review", f"{len(allowed)} approved, {len(denials)} rejected")

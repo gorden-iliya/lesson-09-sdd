@@ -51,7 +51,7 @@ a specialist that fails returns an error finding instead of failing the whole su
 
 3. the approval gate and the CLI:
 - the approver sees the result of check_role (see decision 7).
-- review: when decide asks for create_access_request, the graph calls interrupt() with the proposed arguments and the evidence behind them. the human approves, rejects with a reason, or approves with an edited justification. approve runs the tool over MCP; reject sends a denial back to decide, which explains it to the employee.
+- review: when decide asks for create_access_request, the graph calls interrupt() with the proposed arguments and the evidence behind them. the human approves, rejects with a reason, or approves with an edited justification. approve runs the tool over MCP; reject sends a denial back to decide, where code tells the employee.
 - the graph is compiled with a persistent SQLite checkpointer, so a paused run survives a process restart and is resumed by its thread_id.
 - runs as: python supervisor.py (the Webex case by default), python supervisor.py "<request>", python supervisor.py --resume <thread_id>, and python supervisor.py --compare "<request>" (a single-agent cost comparison).
 - labeled trace lines show the path: [plan], [dispatch], [records], [policy], [knowledge], [decide], [review], [act].
@@ -145,7 +145,7 @@ its system prompt says:
 - never say a policy covers the employee's role unless it names that exact job title. a similar title doesn't count (a policy that names "Support Manager" says nothing about a "Support Engineer"). if the title isn't named, still file; the approver is warned separately.
 - the write tool is only bound when the evidence doesn't show several matching employees. check_role counts them and sets "ambiguous" in the state. with the prompt rule alone, the model once proposed a request for one of two people named Maya.
 - if get_employee returned more than one match, name them all, ask which person they mean, and don't file. the [eligibility] line repeats this, because decide sometimes left the names out.
-- after filing, give the request ID, say the request is pending_approval, give the seat numbers, and say so if the role isn't confirmed. never say "access granted", or that someone will notify or contact the employee.
+- after filing, code writes the request ID, the status and, if the role isn't confirmed, the warning, because the model sometimes left them out. the model only adds the seat numbers, with its own short prompt. after a rejection or an error, code writes the whole answer, because the model added reasons that the approver never gave. never say "access granted", or that someone will notify or contact the employee.
 - every claim comes from the evidence. if the evidence has nothing relevant, say so plainly.
 - don't state a cause as fact unless the evidence confirms it for this employee or software. a policy describing what can happen doesn't show that it did happen.
 - never say that a request exists, is queued or is being handled unless the evidence shows it.
@@ -167,9 +167,9 @@ the result is stored in the state and added to the interrupt payload as "eligibi
 
 8. Approve, edit and reject:
 **Decision**:
-- approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP (a failed call becomes a message, so the employee is told that nothing was filed), then the edge act -> decide lets the model tell the employee the request is pending_approval.
+- approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP (a failed call becomes a message, so the employee is told that nothing was filed), then the edge act -> decide tells the employee the request is pending approval (see decision 5).
 - edit -> rewrite the call's business_justification and return the AI message with the same id (add_messages replaces it), then go to act. only the justification can change, because the checks were made for the proposed employee and software. an empty text is refused.
-- reject -> one ToolMessage("DENIED by approver: <reason>") for that tool_call_id ("no reason given" if it's empty), then Command(goto="decide"), so the model explains the denial to the employee. the tool never runs.
+- reject -> one ToolMessage("DENIED by approver: <reason>") for that tool_call_id ("no reason given" if it's empty), then Command(goto="decide"), where code gives the employee the exact reason, without a model call. the tool never runs.
 - with several requests in one turn, each one is decided separately. only the approved calls go to act (Send("act", approved calls)), and the rejected ones get their DENIED message.
 **why**: every tool call must get a result, or the next model call rejects the transcript, and the employee is still owed an answer (validate-lab checks 1 and 2c). editing is a bonus.
 
@@ -234,7 +234,7 @@ required variables:
 5. Approval gate: unit tests with an InMemorySaver:
 - decide scripted to call create_access_request -> the first invoke returns __interrupt__ whose payload holds the arguments and the evidence, and the fake write tool has not run.
 - resume with approve -> the fake write tool ran once, and the run finishes.
-- resume with reject -> the write tool never ran, a "DENIED" ToolMessage exists for each gated tool_call_id, and a final AI message exists.
+- resume with reject -> the write tool never ran, a "DENIED" ToolMessage exists for each gated tool_call_id, and a final AI message with the exact reason exists, without another model call.
 - resume with an edited justification -> the write tool received the edited value once, and the edited message replaced the original.
 - decide scripted with no tool call -> no interrupt.
 - two requests in one turn -> each one needs its own approval, and only the approved one is filed.

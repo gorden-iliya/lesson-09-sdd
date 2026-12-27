@@ -29,13 +29,14 @@ async def test_the_run_pauses_before_the_write():
 
 async def test_approval_files_once_and_the_employee_gets_an_answer():
     filed = []
-    model, graph = start(filed, tool_call("create_access_request", **ARGS), "AR005 is pending approval.")
+    model, graph = start(filed, tool_call("create_access_request", **ARGS), "42 of 40 seats.")
     await graph.ainvoke(REQUEST, THREAD)
     result = await graph.ainvoke(APPROVE, THREAD)
     assert filed == [("E010", "Webex", "Needs meetings")]
     assert "__interrupt__" not in result
-    assert result["messages"][-1].text == "AR005 is pending approval."
+    assert result["messages"][-1].text == "Request AR005 for Webex is filed. Status: pending approval.\n\n42 of 40 seats."
     assert "pending_approval" in model.prompts[-1][-1].text  # decide saw the result
+    assert model.prompts[-1][0].text == supervisor.FILED_PROMPT
     assert len(model.prompts) == 3  # one worker, decide twice: resuming repeats no model call
 
 
@@ -65,14 +66,17 @@ def tool_results(result):
 
 async def test_a_rejection_files_nothing_and_the_employee_gets_an_answer():
     filed = []
-    model, graph = start(filed, tool_call("create_access_request", **ARGS), "Not approved: No budget.")
+    model, graph = start(filed, tool_call("create_access_request", **ARGS), "Talk to your manager.")
     await graph.ainvoke(REQUEST, THREAD)
     result = await graph.ainvoke(REJECT, THREAD)
     assert filed == []
     assert tool_results(result) == {"call-1": "DENIED by approver: No budget"}
-    assert "DENIED by approver: No budget" in model.prompts[-1][-1].text  # decide saw the reason
+    assert model.prompts[-1][0].text == supervisor.DECIDE_PROMPT  # no model call after the rejection
     assert "__interrupt__" not in result
-    assert result["messages"][-1].text == "Not approved: No budget."
+    assert result["messages"][-1].text == (
+        "Your request for Webex was not approved, and nothing was filed. Reason: No budget."
+        "\n\nIf you still need it, please talk to your manager."
+    )
 
 
 @pytest.mark.parametrize("decision", [{"action": "reject"}, {"action": "reject", "reason": "  "}])
@@ -96,7 +100,9 @@ async def test_only_the_approved_one_of_two_requests_is_filed(first, second, sof
     result = await graph.ainvoke(second, THREAD)
     assert [name for _, name, _ in filed] == software
     assert set(tool_results(result)) == {"1", "2"}  # every call got a result
-    assert result["messages"][-1].text == "done"
+    answer = result["messages"][-1].text
+    assert answer.count("is filed") == len(software)
+    assert answer.count("not approved") == 2 - len(software)
 
 
 @pytest.mark.parametrize("typed, decision", [
@@ -163,7 +169,7 @@ EDIT = Command(resume={"action": "edit", "business_justification": "Customer cal
 
 async def test_an_edit_files_once_with_the_new_justification():
     filed = []
-    model, graph = start(filed, tool_call("create_access_request", **ARGS), "AR005 is pending approval.")
+    model, graph = start(filed, tool_call("create_access_request", **ARGS), "42 of 40 seats.")
     paused = await graph.ainvoke(REQUEST, THREAD)
     result = await graph.ainvoke(EDIT, THREAD)
     assert filed == [("E010", "Webex", "Customer calls")]
@@ -205,12 +211,13 @@ async def test_an_unknown_decision_files_nothing():
 
 
 async def test_a_failed_write_reaches_decide_as_a_message():
-    _, graph = start(None, tool_call("create_access_request", **ARGS), "No request was filed.")
+    _, graph = start(None, tool_call("create_access_request", **ARGS), "Talk to your manager.")
     await graph.ainvoke(REQUEST, THREAD)
     result = await graph.ainvoke(APPROVE, THREAD)
     (message,) = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     assert message.status == "error"
-    assert result["messages"][-1].text == "No request was filed."
+    assert "couldn't be filed" in result["messages"][-1].text
+    assert "is filed" not in result["messages"][-1].text
 
 
 @pytest.mark.parametrize("titles, can_file", [(["Engineer"], True), (["Engineer", "Analyst"], False)])
@@ -220,3 +227,14 @@ async def test_the_write_tool_is_offered_only_for_one_person(titles, can_file):
     model = scripted("answer", team=["records", "policy"], titles=(titles, []), routes=routes)
     await supervisor.build_graph(model, fake_tools(), InMemorySaver()).ainvoke(REQUEST, THREAD)
     assert model.offered_tools[-1] == (["create_access_request"] if can_file else [])
+
+
+@pytest.mark.parametrize("confirmed, title, warned", [
+    (False, "Specialist", True), (True, "Manager", False), (False, "", False),
+])
+async def test_the_role_warning_never_depends_on_the_model(confirmed, title, warned):
+    messages = [tool_call("create_access_request", **ARGS), ToolMessage('{"request_id": "AR005"}', tool_call_id="call-1")]
+    eligibility = {"confirmed": confirmed, "employee_title": title, "policy_titles": []}
+    text = supervisor.format_outcome(messages, eligibility)
+    assert text.startswith("Request AR005 for Webex is filed.")
+    assert ("couldn't confirm that your role, Specialist" in text) is warned

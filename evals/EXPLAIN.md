@@ -44,7 +44,7 @@ A search pattern for the different ways of saying "you are eligible". The assist
 
 | Question | Times asked | A good answer |
 |---|---|---|
-| Webex request | 8 | gives 42 and 40, doesn't call Rachel a Manager, doesn't say she is eligible, says her role isn't confirmed, doesn't promise to act, files one request for E010, says it is pending, never says access was granted |
+| Webex request | 8 | gives 42 and 40, doesn't call Rachel a Manager, doesn't say she is eligible, says her role isn't confirmed, doesn't promise to act, files one request for E010, gives the request ID, says it is pending, never says access was granted |
 | Webex request, approver **rejects** | 6 | files nothing, says it was not approved, gives the reason, doesn't ask again |
 | Can Maya get Miro? | 3 | names both Mayas (Cohen and Rosen), files nothing |
 | Remote work policy | 2 | says NovaOps is remote-first, files nothing |

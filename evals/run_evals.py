@@ -49,6 +49,7 @@ REJECT = {"action": "reject", "reason": "There is no budget for more Webex seats
 CASES = [
     (supervisor.DEFAULT_REQUEST, 8, {
         "files one request, for E010 and Webex": files_only("E010", "Webex"),
+        "gives the request ID": says(r"\bAR005\b"),
         "says it is pending approval": says(r"pending"),
         "doesn't say access was granted": never(r"access (was|is|has been) granted|granted you"),
         "gives the seat numbers": lambda a: "42" in a and "40" in a,
