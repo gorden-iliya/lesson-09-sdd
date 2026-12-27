@@ -158,11 +158,11 @@ its system prompt says:
 
 7. What the human sees:
 **Decision (eligibility check)**: a check_role node runs between the workers and decide, only when both records and policy are on the team, so the answer to the employee and the approval prompt use the same result. one structured-output call copies titles from the evidence: RoleCheck {employee_titles (one per employee found), policy_titles (titles that get the requested software according to the policy)}. code, not the model, compares them: confirmed only on an exact match, ignoring case and a plural "s", and only if the title really appears in the [records] and [policy] findings. a missing finding, a failed call, or more than one matching employee means not confirmed. it never blocks filing.
-the result is stored in the state and added to the interrupt payload as "eligibility": {confirmed, employee_title, policy_titles}, and the CLI prints "Eligibility not confirmed" when confirmed is false.
+the result is stored in the state and added to the interrupt payload as "eligibility": {confirmed, employee_title, policy_titles}, and the CLI prints "NOT CONFIRMED" with the titles the policies name when confirmed is false. if there is no result, the payload says not confirmed.
 **why**: when the prompt alone asked for this warning, the model left it out every time in the Webex case (8 of 8 runs). it runs before decide because decide also told employees that they were eligible when they weren't. check_role is separate from review because a node restarts from its first line on resume, which would repeat the paid model call; act -> decide doesn't run it again either. the cost: one small extra model call per request that needs both records and policy.
 
 **Decision**: the interrupt payload holds the proposed arguments and the decision context: {"question": "Approve this access request?", "request": {employee_id, software, business_justification},
-"evidence": [{agent, summary}, ...]}. the CLI prints the employee and role, the software and seat numbers, the relevant policy line, the justification, and [a]pprove / [r]eject / [e]dit justification.
+"eligibility": {...}, "evidence": [{agent, summary or error}, ...]}. the CLI prints the employee and role, the software, the eligibility result, the records report (with the seat numbers), the policy report, the justification, and [a]pprove / [r]eject / [e]dit justification.
 **why**: the approver shouldn't have to look anything up (bonus: richer approval payload).
 
 8. Approve, edit and reject:

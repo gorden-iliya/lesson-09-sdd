@@ -33,7 +33,7 @@ ELIGIBLE = (
 PROMISE = (
     r"\b(i|we)('ll| will|'m going to| have)( \w+)? (create|submit|escalate|file|request|open|contact|notify|let it)\b"
     r"|i('ll)? need to (create|submit)|i'll need you|once i have|we'll handle|expect (a|an) (follow-up|update)"
-    r"|you'll (be notified|hear from|receive a notification)|(will|to) (notify|contact) you"
+    r"|you'll (be notified|hear from|receive a notification)|(will|to) (notify|contact) you\b"
 )
 
 def files_only(employee_id, software):

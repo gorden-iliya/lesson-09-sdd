@@ -106,7 +106,54 @@ async def test_only_the_approved_one_of_two_requests_is_filed(first, second, sof
 ])
 def test_the_cli_asks_again_until_the_answer_is_clear(monkeypatch, typed, decision):
     monkeypatch.setattr("builtins.input", lambda _: typed.pop(0))
-    assert supervisor.ask_approval({"question": "Approve?", "request": ARGS}) == decision
+    assert supervisor.ask_approval(proposal()) == decision
+
+
+def proposal(confirmed=False, evidence=()):
+    eligibility = {"confirmed": confirmed, "employee_title": "Specialist", "policy_titles": ["Managers"]}
+    return {"question": "Approve?", "request": ARGS, "eligibility": eligibility, "evidence": list(evidence)}
+
+
+async def test_the_approver_gets_the_evidence_and_the_eligibility_result():
+    specs = supervisor.WORKER_SPECS
+    routes = {specs["records"].prompt: ["Rachel, Specialist"], specs["policy"].prompt: ["Managers get Webex"]}
+    titles = (["Specialist"], ["Managers"])
+    model = scripted(tool_call("create_access_request", **ARGS), "done", team=["records", "policy"], titles=titles, routes=routes)
+    graph = supervisor.build_graph(model, fake_tools([]), InMemorySaver())
+    result = await graph.ainvoke(REQUEST, THREAD)
+    shown = result["__interrupt__"][0].value
+    assert shown["eligibility"] == {"confirmed": False, "employee_title": "Specialist", "policy_titles": ["Managers"]}
+    assert {f["agent"]: f["summary"] for f in shown["evidence"]} == {"records": "Rachel, Specialist", "policy": "Managers get Webex"}
+
+    calls = len(model.prompts)
+    await graph.ainvoke(APPROVE, THREAD)
+    assert len(model.prompts) == calls + 1  # only decide's answer: resuming doesn't repeat the check
+    assert model.structured == []
+
+
+async def test_without_a_check_the_approver_is_warned():
+    _, graph = start([], tool_call("create_access_request", **ARGS))
+    result = await graph.ainvoke(REQUEST, THREAD)
+    assert result["__interrupt__"][0].value["eligibility"]["confirmed"] is False
+
+
+def test_the_approver_sees_everything_needed_to_decide():
+    evidence = [{"agent": "records", "summary": "42 active seats, limit 40"}, {"agent": "policy", "summary": "Managers\nget it"}]
+    text = supervisor.format_proposal(proposal(evidence=evidence))
+    for part in ("E010, Specialist", "Webex", "NOT CONFIRMED", "42 active seats, limit 40", "Managers get it", "Needs meetings"):
+        assert part in text
+
+
+def test_a_confirmed_role_shows_no_warning():
+    text = supervisor.format_proposal(proposal(confirmed=True))
+    assert "NOT CONFIRMED" not in text
+    assert "confirmed, a policy names this job title" in text
+
+
+def test_a_failed_or_missing_report_is_shown_as_such():
+    text = supervisor.format_proposal(proposal(evidence=[{"agent": "records", "error": "throttled"}]))
+    assert "FAILED: throttled" in text
+    assert "not checked" in text
 
 
 async def test_an_unknown_decision_files_nothing():

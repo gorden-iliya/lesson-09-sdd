@@ -40,6 +40,7 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 - **#3 is built**, in [pull request #14](https://github.com/gorden-iliya/lesson-09-sdd/pull/14). Merging it closes the issue.
 - **#5 is built** on branch `issue-5-approval`, which starts from the #3 branch. All 57 unit tests pass, every eval check passes, and a real approved Webex request was filed as AR005. `ISSUE5_EXPLAIN.md` has the details.
 - **#6 is built** on branch `issue-6-reject`, which starts from the #5 branch. All 66 unit tests and every eval check pass. `ISSUE6_EXPLAIN.md` has the details.
+- **#7 is built** on branch `issue-7-approver-view`, which starts from the #6 branch. All 71 unit tests pass. The evals had one miss: 1 of 8 Webex answers promised "you'll be notified". `ISSUE7_EXPLAIN.md` has the details. The results of the real runs are in a comment on the issue.
 - **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
 
 `MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.
@@ -87,11 +88,11 @@ The changes: the `policy` worker also reads the access management and onboarding
 
 **Fixed in #3:** the wrong job title.
 
-**Still open:** manager approval was missing from half of the `policy` reports (#7). It hasn't been counted again since the prompt changes in #3.
+**Fixed in #7:** manager approval was missing from half of the `policy` reports. With the new prompt line, 12 of 12 name it.
 
 ## Keep in mind
 
 - **Cost:** the unit tests are free. Checking #2, #3, #5, #7, #11, #12 and #13 for real makes paid Bedrock calls, as does any other real run.
-- **Eligibility check (#7):** right in the last 17 of 17 runs with real reports: 2 confirmed (E001), 15 not confirmed (E010 twice, two Mayas 13 times). #7 asks for at least 10 runs of the Webex case itself, so that still has to be done.
+- **Eligibility check (#7):** right in the last 17 of 17 runs with real reports: 2 confirmed (E001), 15 not confirmed (E010 twice, two Mayas 13 times). In #7, 24 more real Webex runs were all correctly "not confirmed" (E010 20 times, E018 4 times).
 - **Team vs. single agent (#11):** the PRD assumes that a single agent needs fewer model calls. This hasn't been measured yet.
 - **Similarity search:** stays on the FAISS index in the provided server. Postgres and OpenSearch aren't used.

@@ -10,6 +10,7 @@ import asyncio
 import operator
 import os
 import sys
+import textwrap
 import uuid
 from dataclasses import dataclass
 from typing import Annotated, Literal, TypedDict
@@ -79,7 +80,8 @@ WORKER_SPECS: dict[str, WorkerSpec] = {
             "software). Fetch them all in one turn, at most three policies.\n"
             "Report in 2-3 sentences: name each policy, what it says about the request, and any approval "
             "it requires for this kind of access or request. For a software request, name the job titles "
-            "the policies list for that software, or say that they list none.\n"
+            "the policies list for that software, or say that they list none, and say who approves ordinary "
+            "(non-admin) access.\n"
             "You don't know the employee's job title. Never say or imply that a role, or the access that "
             "comes with it, is theirs, so don't write \"your role\".\n"
             "Copy job titles, amounts and conditions exactly as written.\n"
@@ -381,12 +383,19 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
 
     # On resume this node runs again from its first line, so it must not call a model or change anything.
     def review(state: SupervisorState) -> Command[Literal["act", "decide"]]:
+        # No check result means that nobody confirmed the role, so the approver must see the warning.
+        eligibility = state.get("eligibility") or Eligibility(confirmed=False, employee_title="", policy_titles=[])
         allowed, denials = [], []
         for call in state["messages"][-1].tool_calls:
             if call["name"] != WRITE_TOOL:
                 allowed.append(call)
                 continue
-            decision = interrupt({"question": "Approve this access request?", "request": call["args"]})
+            decision = interrupt({
+                "question": "Approve this access request?",
+                "request": call["args"],
+                "eligibility": eligibility,
+                "evidence": state.get("findings", []),
+            })
             action = decision.get("action")
             if action == "approve":
                 allowed.append(call)
@@ -417,10 +426,30 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
     return graph.compile(checkpointer=checkpointer)
 
 
+def format_proposal(proposal: dict) -> str:
+    request, eligibility = proposal["request"], proposal["eligibility"]
+    reports = {f["agent"]: f.get("summary") or f"FAILED: {f['error']}" for f in proposal["evidence"]}
+    named = ", ".join(eligibility["policy_titles"]) or "no job title"
+    rows = {
+        "Employee": f"{request['employee_id']}, {eligibility['employee_title'] or 'job title unknown'}",
+        "Software": request["software"],
+        "Eligibility": (
+            "confirmed, a policy names this job title" if eligibility["confirmed"]
+            else f"NOT CONFIRMED. The policies name {named} for this software."
+        ),
+        "Records": reports.get("records", "not checked"),
+        "Policy": reports.get("policy", "not checked"),
+        "Justification": request["business_justification"],
+    }
+    lines = [
+        textwrap.fill(" ".join(text.split()), 100, initial_indent=f"  {label + ':':<15}", subsequent_indent=" " * 17)
+        for label, text in rows.items()
+    ]
+    return "\n".join([proposal["question"], *lines])
+
+
 def ask_approval(proposal: dict) -> dict[str, str]:
-    print(f"\n{proposal['question']}")
-    for name, value in proposal["request"].items():
-        print(f"  {name}: {value}")
+    print(f"\n{format_proposal(proposal)}\n")
     while True:
         answer = input("[a]pprove or [r]eject: ").strip().lower()
         if answer in ("a", "approve"):
