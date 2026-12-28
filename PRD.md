@@ -51,10 +51,10 @@ a specialist that fails returns an error finding instead of failing the whole su
 
 3. the approval gate and the CLI:
 - the approver sees the result of check_role (see decision 7).
-- review: when decide asks for create_access_request, the graph calls interrupt() with the proposed arguments and the evidence behind them. the human approves, rejects with a reason, or approves with an edited justification. approve runs the tool over MCP; reject sends a denial back to decide, which explains it to the employee.
+- review: when decide asks for create_access_request, the graph calls interrupt() with the proposed arguments and the evidence behind them. the human approves, rejects with a reason, or approves with an edited justification. approve runs the tool over MCP; reject sends a denial back to decide, where code tells the employee.
 - the graph is compiled with a persistent SQLite checkpointer, so a paused run survives a process restart and is resumed by its thread_id.
 - runs as: python supervisor.py (the Webex case by default), python supervisor.py "<request>", python supervisor.py --resume <thread_id>, and python supervisor.py --compare "<request>" (a single-agent cost comparison).
-- labeled trace lines show the path: [plan], [dispatch], [records], [policy], [knowledge], [decide], [review], [act].
+- labeled trace lines show the path: [plan], [dispatch], [records], [policy], [knowledge], [answer_directly], [decide], [review], [act].
 
 ## User Stories
 
@@ -123,7 +123,7 @@ eligibility (is this role allowed this software, and who approves) is checked by
 
 2. Team selection:
 **Decision**: per request, by a planner model call with with_structured_output(Plan). Plan.workers is a list of Literal worker names derived from WORKER_SPECS, and may be empty. the planner prompt lists each worker by its WORKER_SPECS description, which states what its tools can actually answer. it also has one rule: a question about using or getting software always depends on the policies too. without that rule and a records description that mentions the job title, the planner skipped policy in the Webex case every time.
-duplicate names are removed. an empty team routes to answer_directly.
+duplicate names are removed. an empty team routes to answer_directly, which makes one model call with its own short prompt and no tools, so small talk can't file a request.
 **why**: validate-lab check 1 (a dynamic, structured choice) and check 3 (the team fits the request).
 deriving the schema and the prompt from one table makes a new specialist a one-entry change (bonus).
 the empty team avoids fanning out for small talk (bonus)
@@ -143,8 +143,9 @@ its system prompt says:
 - file a request when the employee is identified and active, they need the software, and no policy forbids it. free seats or a full subscription don't change this; report the seat status either way.
 - the [eligibility] line is final. if it says not confirmed, say that you couldn't confirm that the employee's role includes the software, and never imply that it does.
 - never say a policy covers the employee's role unless it names that exact job title. a similar title doesn't count (a policy that names "Support Manager" says nothing about a "Support Engineer"). if the title isn't named, still file; the approver is warned separately.
+- the write tool is only bound when the evidence doesn't show several matching employees. check_role counts them and sets "ambiguous" in the state. with the prompt rule alone, the model once proposed a request for one of two people named Maya.
 - if get_employee returned more than one match, name them all, ask which person they mean, and don't file. the [eligibility] line repeats this, because decide sometimes left the names out.
-- after filing, say the request is pending_approval. never say "access granted". 
+- after the approver decides, code writes the whole answer, without a model call: the request ID, the status, the warning if the role isn't confirmed, and the seat numbers, or the exact reason for a rejection. the model sometimes left facts out, added reasons that the approver never gave, or added its own ideas about what happens next. never say "access granted", or that someone will notify or contact the employee.
 - every claim comes from the evidence. if the evidence has nothing relevant, say so plainly.
 - don't state a cause as fact unless the evidence confirms it for this employee or software. a policy describing what can happen doesn't show that it did happen.
 - never say that a request exists, is queued or is being handled unless the evidence shows it.
@@ -156,25 +157,26 @@ its system prompt says:
 **why**: validate-lab check 2b: the gate is on the write, not on every tool.
 
 7. What the human sees:
-**Decision (eligibility check)**: a check_role node runs between the workers and decide, only when both records and policy are on the team, so the answer to the employee and the approval prompt use the same result. one structured-output call copies titles from the evidence: RoleCheck {employee_titles (one per employee found), policy_titles (titles that get the requested software according to the policy)}. code, not the model, compares them: confirmed only on an exact match, ignoring case and a plural "s", and only if the title really appears in the [records] and [policy] findings. a missing finding, a failed call, or more than one matching employee means not confirmed. it never blocks filing.
-the result is stored in the state and added to the interrupt payload as "eligibility": {confirmed, employee_title, policy_titles}, and the CLI prints "Eligibility not confirmed" when confirmed is false.
+**Decision (eligibility check)**: a check_role node runs between the workers and decide, only when both records and policy are on the team, so the answer to the employee and the approval prompt use the same result. one structured-output call copies titles from the evidence: RoleCheck {employee_titles (one per employee found), policy_titles (titles that get the requested software according to the policy), seats (active seats and limit per software, kept only if the numbers are in the [records] finding)}. code, not the model, compares them: confirmed only on an exact match, ignoring case and a plural "s", and only if the title really appears in the [records] and [policy] findings. a missing finding, a failed call, or more than one matching employee means not confirmed. it never blocks filing.
+the result is stored in the state and added to the interrupt payload as "eligibility": {confirmed, employee_title, policy_titles}, and the CLI prints "NOT CONFIRMED" with the titles the policies name when confirmed is false. if there is no result, the payload says not confirmed.
 **why**: when the prompt alone asked for this warning, the model left it out every time in the Webex case (8 of 8 runs). it runs before decide because decide also told employees that they were eligible when they weren't. check_role is separate from review because a node restarts from its first line on resume, which would repeat the paid model call; act -> decide doesn't run it again either. the cost: one small extra model call per request that needs both records and policy.
 
 **Decision**: the interrupt payload holds the proposed arguments and the decision context: {"question": "Approve this access request?", "request": {employee_id, software, business_justification},
-"evidence": [{agent, summary}, ...]}. the CLI prints the employee and role, the software and seat numbers, the relevant policy line, the justification, and [a]pprove / [r]eject / [e]dit justification.
+"eligibility": {...}, "evidence": [{agent, summary or error}, ...]}. the CLI prints the employee and role, the software, the eligibility result, the records report (with the seat numbers), the policy report, the justification, and [a]pprove / [r]eject / [e]dit justification.
 **why**: the approver shouldn't have to look anything up (bonus: richer approval payload).
 
 8. Approve, edit and reject:
 **Decision**:
-- approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP, then the edge act -> decide lets the model tell the employee the request is pending_approval.
-- edit -> rewrite the call's business_justification and return the AI message with the same id (add_messages replaces it), then Command(goto="act").
-- reject -> one ToolMessage("DENIED by approver: <reason>") per gated tool_call_id, then Command(goto="decide"), so the model explains the denial to the employee. the tool never runs.
+- approve -> Command(goto="act"). act is a ToolNode that runs the call over MCP (a failed call becomes a message, so the employee is told that nothing was filed), then the edge act -> decide tells the employee the request is pending approval (see decision 5).
+- edit -> rewrite the call's business_justification and return the AI message with the same id (add_messages replaces it), then go to act. only the justification can change, because the checks were made for the proposed employee and software. an empty text is refused.
+- reject -> one ToolMessage("DENIED by approver: <reason>") for that tool_call_id ("no reason given" if it's empty), then Command(goto="decide"), where code gives the employee the exact reason, without a model call. the tool never runs.
+- with several requests in one turn, each one is decided separately. only the approved calls go to act (Send("act", approved calls)), and the rejected ones get their DENIED message.
 **why**: every tool call must get a result, or the next model call rejects the transcript, and the employee is still owed an answer (validate-lab checks 1 and 2c). editing is a bonus.
 
 9. Durable pause:
 **Decision**: compile with AsyncSqliteSaver (from langgraph-checkpoint-sqlite) writing to checkpoints.db.
 
-the thread_id is case-<yyyymmdd-hhmmss> and is printed when the run pauses. --resume <thread_id> loads the paused run and asks the approval question again.
+the thread_id is case-<yyyymmdd-hhmmss> and is printed when the run pauses. --resume <thread_id> loads the paused run and asks the approval question again. an unknown ID, or a run that isn't waiting for approval, gives a clear message, so a decided request can't be filed twice.
 **why**: interrupt() needs a checkpointer. an in-memory saver loses a paused run when the process exits; a persistent one lets approval happen later (bonus). a readable thread_id is one someone can find to resume.
 
 10. Inference settings and the model seam:
@@ -197,11 +199,11 @@ required variables:
 **why**: the most common failure in this lab is a server that isn't running.
 
 13. Instrumentation:
-**Decision**: each finding carries seconds and tokens (summed from the usage_metadata of the worker's messages). at the end the program prints each worker's time and tokens, the wall time of the parallel worker step (from dispatch to the last finding, so waiting for the human isn't counted), the slowest vs. the sum, and the total tokens. --compare also runs one create_agent holding the five read tools on the same request (no write tool, so it never files anything) and prints both side by side.
+**Decision**: each finding carries seconds and tokens (summed from the usage_metadata of its model calls with a callback, so a specialist that fails halfway counts too). at the end the program prints each worker's time and tokens, the wall time of the parallel worker step (from dispatch to the last finding, so waiting for the human isn't counted), the slowest vs. the sum, and the specialists' total tokens. --compare also runs one create_agent holding the five read tools on the same request (no write tool, so it never files anything) and prints time, tokens and model calls side by side, one run after the other. the team's cost counts every model call, and it stops at the approval question, so --compare never files anything.
 **why**: it proves the fan-out is parallel and measures what the team costs (bonus: honest instrumentation).
 
 14. Honest assessment:
-**Decision**: the README states the trade-off: for the Webex case, a single agent with all the tools answers correctly with fewer model calls. the team pays off only when the subtasks are independent and each benefits from a focused prompt and toolset. the --compare numbers back this up.
+**Decision**: the README states the trade-off: for the Webex case, a single agent with all the read tools is faster and needs fewer model calls and tokens, but in the measured runs it wrongly said or implied that the employee's role includes Webex (5 of 5). the team was right because code compares the titles, which a single agent could use too. the team pays off only when the subtasks are independent and each benefits from a focused prompt and toolset. the --compare numbers back this up.
 **why**: PROMPT.md asks for it explicitly, and the reference makes the same admission.
 
 ## Testing Decisions
@@ -219,7 +221,7 @@ required variables:
 3. Planner and dispatch: unit tests:
 - a scripted plan of ["records", "policy"] -> exactly two Sends, both to "worker", with the right names.
 - a plan with a duplicate name -> one Send per name
-- an empty plan -> routes to answer_directly, and no worker runs.
+- an empty plan -> routes to answer_directly, no worker runs, and no tool is offered.
 - Plan's Literal contains exactly the keys of WORKER_SPECS.
 **why**: validate-lab check 1 and the "no specialist needed" bonus.
 
@@ -232,9 +234,11 @@ required variables:
 5. Approval gate: unit tests with an InMemorySaver:
 - decide scripted to call create_access_request -> the first invoke returns __interrupt__ whose payload holds the arguments and the evidence, and the fake write tool has not run.
 - resume with approve -> the fake write tool ran once, and the run finishes.
-- resume with reject -> the write tool never ran, a "DENIED" ToolMessage exists for each gated tool_call_id, and a final AI message exists.
-- resume with an edited justification -> the write tool received the edited value.
+- resume with reject -> the write tool never ran, a "DENIED" ToolMessage exists for each gated tool_call_id, and a final AI message with the exact reason exists, without another model call.
+- resume with an edited justification -> the write tool received the edited value once, and the edited message replaced the original.
 - decide scripted with no tool call -> no interrupt.
+- two requests in one turn -> each one needs its own approval, and only the approved one is filed.
+- two matching employees -> the write tool isn't offered to the model.
 - policy names only a similar title (Manager vs Specialist) -> the payload has eligibility.confirmed = false, and the run still pauses for approval.
 - policy names the exact title, singular or plural -> eligibility.confirmed = true.
 - a copied title that isn't in the evidence, two employees with the same name, or a failed RoleCheck call -> eligibility.confirmed = false.
@@ -242,13 +246,14 @@ required variables:
 
 6. Durability: unit test:
 - pause a run with an AsyncSqliteSaver on a temporary file, close it, open a new saver on the same file, and resume with the same thread_id -> the run finishes.
+- resume a run that was already decided, or an unknown thread_id -> a clear message, and nothing is filed.
 **why**: it proves the persistent-checkpointer bonus instead of only claiming it.
 
 7. server over MCP: integration tests:
 - load the tools from the running server -> six tools with the expected names.
 - get_employee("Daniel") -> both E002 and E017.
 - check_software_subscription("Webex") -> seat_limit = 40, active_seats = 42, over_limit = true.
-**Decision**: The integration tests start the server themselves. A test fixture launches server/server.py as a subprocess, waits until it answers, runs the tests, and stops the server afterwards, even if a test fails. the provided server's port is fixed at 9876, so the fixture fails with a clear message if the port is already taken.
+**Decision**: The integration tests start the server themselves. A test fixture launches server/server.py as a subprocess, waits until it answers, runs the tests, and stops the server afterwards, even if a test fails. the provided server's port is fixed at 9876, so the fixture fails with a clear message if the port is already taken, and leaves the other program running. pytest -m "not integration" runs the unit tests alone.
 **why**: all tests run with one command (pytest) and never depend on a server you forgot to start. the server can't be edited to take a port, so a clash is reported instead of worked around. the server embeds the KB with Titan when it starts, so these tests need a working .env with AWS credentials; the unit tests don't.
 
 8. end-to-end:

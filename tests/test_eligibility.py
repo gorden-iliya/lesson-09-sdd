@@ -18,18 +18,18 @@ POLICY = "Customer Success Managers need Webex."
     ("", [""], False),
 ])
 def test_only_the_exact_title_is_confirmed(title, policy_titles, confirmed):
-    check = RoleCheck(employee_titles=[title], policy_titles=policy_titles)
+    check = RoleCheck(employee_titles=[title], policy_titles=policy_titles, seats=[])
     assert compare_titles(check, f"The employee is a {title}.", POLICY)["confirmed"] is confirmed
 
 
 def test_an_employee_title_missing_from_the_records_is_not_confirmed():
-    check = RoleCheck(employee_titles=["Customer Success Manager"], policy_titles=["Customer Success Managers"])
+    check = RoleCheck(employee_titles=["Customer Success Manager"], policy_titles=["Customer Success Managers"], seats=[])
     assert not compare_titles(check, "Rachel Stein, Customer Success Specialist", POLICY)["confirmed"]
 
 
 def test_two_people_with_the_same_name_are_not_confirmed():
     check = RoleCheck(
-        employee_titles=["Customer Success Manager", "HR Coordinator"], policy_titles=["Customer Success Managers"]
+        employee_titles=["Customer Success Manager", "HR Coordinator"], policy_titles=["Customer Success Managers"], seats=[]
     )
     records = "Maya Cohen, Customer Success Manager. Maya Rosen, HR Coordinator."
     assert not compare_titles(check, records, POLICY)["confirmed"]

@@ -77,3 +77,30 @@ the path to your build folder, then scores your build against the reference (the
 dynamic team selection, the parallel fan-out and merge, the sub-agent design, and the
 durable approval gate) out of 100 — naming what's missing, weaker, or better per check,
 with a cheat prompt if you're out of time.
+
+## Team or single agent?
+
+`python supervisor.py --compare "<request>"` runs the team and one agent with the same five
+read tools. Nothing is filed: the team stops at the approval question, and the single agent
+has no write tool, so it doesn't do the filing step.
+
+| Median of 5 runs | Webex: team | Webex: one agent | Remote work: team | Remote work: one agent |
+|---|---|---|---|---|
+| Time | 7.3s | 6.6s | 4.3s | 2.9s |
+| Tokens | 15,464 | 11,033 | 7,084 | 5,095 |
+| Model calls | 10 | 5 | 5 | 3 |
+| Correct about the role | 5 of 5 | 0 of 5 | – | – |
+
+**One agent is cheaper and faster here.** The team needs extra calls to plan, check the job
+title and decide, and running the specialists in parallel doesn't make up for that.
+
+**The team was right about the role.** The single agent said or implied in all 5 Webex runs
+that the employee's role includes Webex, although its prompt told it to say that this isn't
+confirmed. In the team, code compares the job titles. That check, not the number of agents,
+probably makes the difference, and a single agent could use it too (not tested).
+
+So for requests this small, a team isn't worth it for speed or cost. It pays off when the
+parts are independent and slow, or when each needs its own focused prompt and tools.
+
+Measured with 5 runs per side, one at a time. The answer after the approval is
+written by code, so it costs no model call.
