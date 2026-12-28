@@ -45,11 +45,12 @@ a system with 3 parts, all in supervisor.py, which talks to the provided MCP ser
 - dispatch: one Send per picked worker, so the workers run in one parallel superstep.
 - worker: runs one specialist to completion and returns one finding (agent, summary, seconds, tokens).
 a specialist that fails returns an error finding instead of failing the whole superstep.
-- merge: an operator.add reducer on findings merges the parallel results. the edge worker -> decide is the fan-in barrier.
+- merge: an operator.add reducer on findings merges the parallel results. the edge worker -> check_role is the fan-in barrier.
+- check_role: when both records and policy reported, code checks whether a policy names the employee's exact job title. decide gets the result as an [eligibility] line (see decision 7).
 - decide: a model holding only create_access_request reads the labeled evidence, decides the outcome, and either answers or asks to file a request.
 
 3. the approval gate and the CLI:
-- check_role: when decide asks for create_access_request, code checks whether a policy names the employee's exact job title, and the result is shown to the approver (see decision 7).
+- the approver sees the result of check_role (see decision 7).
 - review: when decide asks for create_access_request, the graph calls interrupt() with the proposed arguments and the evidence behind them. the human approves, rejects with a reason, or approves with an edited justification. approve runs the tool over MCP; reject sends a denial back to decide, which explains it to the employee.
 - the graph is compiled with a persistent SQLite checkpointer, so a paused run survives a process restart and is resumed by its thread_id.
 - runs as: python supervisor.py (the Webex case by default), python supervisor.py "<request>", python supervisor.py --resume <thread_id>, and python supervisor.py --compare "<request>" (a single-agent cost comparison).
@@ -121,14 +122,14 @@ eligibility (is this role allowed this software, and who approves) is checked by
 **why**: the reference gives get_employee to two specialists, so it's called twice per request. removing the overlap removes paid-for duplicate work. the cost: the policy specialist doesn't know the employee's role, so it picks the policy by the software and the request, not by the role.
 
 2. Team selection:
-**Decision**: per request, by a planner model call with with_structured_output(Plan). Plan.workers is a list of Literal worker names derived from WORKER_SPECS, and may be empty. the planner prompt lists each worker by its WORKER_SPECS description, which states what its tools can actually answer.
+**Decision**: per request, by a planner model call with with_structured_output(Plan). Plan.workers is a list of Literal worker names derived from WORKER_SPECS, and may be empty. the planner prompt lists each worker by its WORKER_SPECS description, which states what its tools can actually answer. it also has one rule: a question about using or getting software always depends on the policies too. without that rule and a records description that mentions the job title, the planner skipped policy in the Webex case every time.
 duplicate names are removed. an empty team routes to answer_directly.
 **why**: validate-lab check 1 (a dynamic, structured choice) and check 3 (the team fits the request).
 deriving the schema and the prompt from one table makes a new specialist a one-entry change (bonus).
 the empty team avoids fanning out for small talk (bonus)
 
 3. Fan-out and merge:
-**Decision**: a conditional edge from plan returns one Send("worker", {"name": ..., "request": ...}) per picked worker, with the path map ["worker", "answer_directly"]. findings merge through Annotated[list, operator.add], and each worker returns {"findings": [one finding]}. the edge worker -> decide is the fan-in barrier.
+**Decision**: a conditional edge from plan returns one Send("worker", {"name": ..., "request": ...}) per picked worker, with the path map ["worker", "answer_directly"]. findings merge through Annotated[list, operator.add], and each worker returns {"findings": [one finding]}. the edge worker -> check_role is the fan-in barrier, and check_role -> decide follows it.
 **why**: validate-lab check 1 (12 points, heavily docked for a sequential loop) and check 3 (wall time near the slowest worker, not the sum)
 
 4. Worker execution:
@@ -140,12 +141,14 @@ error isolation keeps one throttled Bedrock call from failing the whole superste
 **Decision**: decide is a node of the supervisor graph, not a nested create_agent. it calls the model with only create_access_request bound, over a messages channel (Annotated[list, add_messages]) seeded with the request and the evidence labeled per specialist ([records] ..., [policy] ..., [knowledge] ...).
 its system prompt says:
 - file a request when the employee is identified and active, they need the software, and no policy forbids it. free seats or a full subscription don't change this; report the seat status either way.
+- the [eligibility] line is final. if it says not confirmed, say that you couldn't confirm that the employee's role includes the software, and never imply that it does.
 - never say a policy covers the employee's role unless it names that exact job title. a similar title doesn't count (a policy that names "Support Manager" says nothing about a "Support Engineer"). if the title isn't named, still file; the approver is warned separately.
-- if get_employee returned more than one match, ask which person they mean, and don't file.
+- if get_employee returned more than one match, name them all, ask which person they mean, and don't file. the [eligibility] line repeats this, because decide sometimes left the names out.
 - after filing, say the request is pending_approval. never say "access granted". 
 - every claim comes from the evidence. if the evidence has nothing relevant, say so plainly.
 - don't state a cause as fact unless the evidence confirms it for this employee or software. a policy describing what can happen doesn't show that it did happen.
 - never say that a request exists, is queued or is being handled unless the evidence shows it.
+- never promise an action that no tool can do, such as creating a ticket or contacting someone. tell the employee what they can do.
 **why**: keeping decide, review and act as nodes of the supervisor graph puts the interrupt directly under the supervisor's checkpointer. giving decide only the write tool means it can't redo lookups.
 
 6. What the gate interrupts on:
@@ -153,9 +156,9 @@ its system prompt says:
 **why**: validate-lab check 2b: the gate is on the write, not on every tool.
 
 7. What the human sees:
-**Decision (eligibility check)**: a check_role node runs between decide and review, only when create_access_request was called. one structured-output call copies titles from the evidence: RoleCheck {employee_title, policy_titles (titles the policy says need or may use the requested software)}. code, not the model, compares them: confirmed only on an exact match, ignoring case and a plural "s", and only if the title really appears in the [records] and [policy] findings. a missing finding or a failed call means not confirmed. it never blocks filing.
-the result is added to the interrupt payload as "eligibility": {confirmed, employee_title, policy_titles}, and the CLI prints "Eligibility not confirmed" when confirmed is false.
-**why**: when the prompt alone asked for this warning, the model left it out every time in the Webex case (8 of 8 runs). check_role is separate from review because a node restarts from its first line on resume, which would repeat the paid model call. the cost: one small extra model call per proposed request.
+**Decision (eligibility check)**: a check_role node runs between the workers and decide, only when both records and policy are on the team, so the answer to the employee and the approval prompt use the same result. one structured-output call copies titles from the evidence: RoleCheck {employee_titles (one per employee found), policy_titles (titles that get the requested software according to the policy)}. code, not the model, compares them: confirmed only on an exact match, ignoring case and a plural "s", and only if the title really appears in the [records] and [policy] findings. a missing finding, a failed call, or more than one matching employee means not confirmed. it never blocks filing.
+the result is stored in the state and added to the interrupt payload as "eligibility": {confirmed, employee_title, policy_titles}, and the CLI prints "Eligibility not confirmed" when confirmed is false.
+**why**: when the prompt alone asked for this warning, the model left it out every time in the Webex case (8 of 8 runs). it runs before decide because decide also told employees that they were eligible when they weren't. check_role is separate from review because a node restarts from its first line on resume, which would repeat the paid model call; act -> decide doesn't run it again either. the cost: one small extra model call per request that needs both records and policy.
 
 **Decision**: the interrupt payload holds the proposed arguments and the decision context: {"question": "Approve this access request?", "request": {employee_id, software, business_justification},
 "evidence": [{agent, summary}, ...]}. the CLI prints the employee and role, the software and seat numbers, the relevant policy line, the justification, and [a]pprove / [r]eject / [e]dit justification.
@@ -234,7 +237,7 @@ required variables:
 - decide scripted with no tool call -> no interrupt.
 - policy names only a similar title (Manager vs Specialist) -> the payload has eligibility.confirmed = false, and the run still pauses for approval.
 - policy names the exact title, singular or plural -> eligibility.confirmed = true.
-- a copied title that isn't in the evidence, or a failed RoleCheck call -> eligibility.confirmed = false.
+- a copied title that isn't in the evidence, two employees with the same name, or a failed RoleCheck call -> eligibility.confirmed = false.
 **why**: these are the grader's checks 2b and 2c, run automatically before the grader runs them.
 
 6. Durability: unit test:

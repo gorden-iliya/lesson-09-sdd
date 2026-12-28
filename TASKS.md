@@ -34,13 +34,36 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 
 #6-#9 don't depend on each other, but they all change `supervisor.py`. Do them one at a time to avoid merge conflicts.
 
-## Status (2026-12-26)
+## Status (2026-12-27)
 
-**#2 is built and works against the real server. The issue is still open.** All 26 unit tests pass, with and without a `.env`. `MCP_SERVER_URL` is in the local `.env`, and the three missing packages are in `requirements.txt`.
+- **#2 is built** and committed. The issue is still open.
+- **#3 is built** and committed on branch `issue-3-parallel-team`. All 49 unit tests pass, and every item on its "done when" list is met. The issue is still open.
+- **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
+
+`MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.
+
+## Results of #3
+
+`python evals/run_evals.py` asks the real model 15 questions and scores the answers (paid). `ISSUE3_EXPLAIN.md` has every step and the reasons.
+
+| Question | Check | #2 | #3 |
+|---|---|---|---|
+| Webex | gives the seat numbers | 0/8 | 7/8 |
+| Webex | doesn't call E010 a Manager | 4/8 | 8/8 |
+| Webex | doesn't say E010 is eligible | 2/8 | 8/8 |
+| Webex | says the role isn't confirmed | 0/8 | 8/8 |
+| Webex | doesn't promise to act | 7/8 | 8/8 |
+| Maya and Miro | names both Mayas | 0/3 | 3/3 |
+| Remote work policy | says NovaOps is remote-first | 2/2 | 2/2 |
+| 400 dollar expense | names Finance and the manager | 2/2 | 2/2 |
+
+- The #3 column is one full run of the finished code. One Webex answer said "over its seat limit" without the numbers 42 and 40.
+- That run printed 6/8 for "doesn't say E010 is eligible". Both flagged answers were correct sentences, so the check was corrected and the same answers were scored again.
+- The checks only look for words, so always read the answers too.
 
 ## Findings from the real runs of #2
 
-Only the `policy` worker exists so far, so the Webex case isn't expected to be fully right yet.
+At that point only the `policy` worker existed.
 
 **Works**
 - The remote work question gets a correct answer, in about 8-9 seconds.
@@ -60,15 +83,13 @@ Only the `policy` worker exists so far, so the Webex case isn't expected to be f
 
 The changes: the `policy` worker also reads the access management and onboarding policies for software requests, all in one turn, and `decide` has rules against unconfirmed causes and requests that don't exist. `PRD.md` matches.
 
-**Still open**
-1. **Wrong job title (#3):** the `policy` worker doesn't know the employee's job, but sometimes writes "your role should have it". Tell it never to say which role the employee has, and tell `decide` to take the job title only from the `records` report. Then check that the answer says "Specialist".
-2. **Manager approval (#3, #7):** still missing from half of the reports.
+**Fixed in #3:** the wrong job title.
 
-If either one stays unreliable, have the worker return a JSON schema with required fields for job titles and approvals.
+**Still open:** manager approval was missing from half of the `policy` reports (#7). It hasn't been counted again since the prompt changes in #3.
 
 ## Keep in mind
 
 - **Cost:** the unit tests are free. Checking #2, #3, #5, #7, #11, #12 and #13 for real makes paid Bedrock calls, as does any other real run.
-- **Eligibility check (#7):** it was right in 40 of 40 runs, but only with evidence written by hand that included the job titles. Real reports now include them too, so repeat the test with real reports.
+- **Eligibility check (#7):** right in the last 17 of 17 runs with real reports: 2 confirmed (E001), 15 not confirmed (E010 twice, two Mayas 13 times). #7 asks for at least 10 runs of the Webex case itself, so that still has to be done.
 - **Team vs. single agent (#11):** the PRD assumes that a single agent needs fewer model calls. This hasn't been measured yet.
 - **Similarity search:** stays on the FAISS index in the provided server. Postgres and OpenSearch aren't used.

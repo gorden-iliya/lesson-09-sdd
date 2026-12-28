@@ -1,9 +1,11 @@
 """A scripted chat model and stand-ins for the MCP tools, so unit tests never leave the process."""
 
+import asyncio
 from typing import Any
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import tool
 from pydantic import Field
@@ -16,24 +18,39 @@ class ScriptedModel(GenericFakeChatModel):
     bound_tools: list[list[str]] = Field(default_factory=list)
     prompts: list[list[Any]] = Field(default_factory=list)
     fail_first: bool = False
+    # Replies by system prompt. Specialists run at once, so a shared script would be a race between them.
+    routes: dict[str, list[Any]] = Field(default_factory=dict)
+    route_delay: float = 0
 
     def _generate(self, messages, *args, **kwargs):
         self.prompts.append(messages)
         if self.fail_first:
             self.fail_first = False
             raise RuntimeError("throttled")
-        return super()._generate(messages, *args, **kwargs)
+        replies = self.routes.get(messages[0].text)
+        if replies is None:
+            return super()._generate(messages, *args, **kwargs)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(reply))])
+
+    async def _agenerate(self, messages, *args, **kwargs):
+        if messages[0].text in self.routes:
+            await asyncio.sleep(self.route_delay)
+        return self._generate(messages, *args)
 
     def bind_tools(self, tools, **kwargs):
         self.bound_tools.append([t.name for t in tools])
         return self
 
     def with_structured_output(self, schema, **kwargs):
-        return RunnableLambda(lambda _: self.structured.pop(0))
+        return RunnableLambda(lambda _: schema(**self.structured.pop(0)))
 
 
-def scripted(*replies) -> ScriptedModel:
-    return ScriptedModel(messages=iter(replies))
+def scripted(*replies, team=("policy",), titles=([], []), **fields) -> ScriptedModel:
+    structured = [{"workers": list(team)}, {"employee_titles": titles[0], "policy_titles": titles[1]}]
+    return ScriptedModel(messages=iter(replies), structured=structured, **fields)
 
 
 def tool_call(name: str, call_id: str = "call-1", /, **args) -> AIMessage:

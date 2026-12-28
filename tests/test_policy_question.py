@@ -10,6 +10,12 @@ from fakes import fake_tools, scripted, tool_call
 QUESTION = {"request": "what's the remote work policy?"}
 
 
+@pytest.fixture(autouse=True)
+def only_the_policy_worker(monkeypatch):
+    # Parallel workers would compete for the fake model's scripted replies.
+    monkeypatch.setattr(supervisor, "WORKER_SPECS", {"policy": supervisor.WORKER_SPECS["policy"]})
+
+
 async def test_answers_from_the_specialists_report():
     model = scripted(
         tool_call("list_policies", "1"),
