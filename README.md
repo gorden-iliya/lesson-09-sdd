@@ -102,5 +102,5 @@ probably makes the difference, and a single agent could use it too (not tested).
 So for requests this small, a team isn't worth it for speed or cost. It pays off when the
 parts are independent and slow, or when each needs its own focused prompt and tools.
 
-Measured with 5 runs per side, one at a time. The team's cost doesn't include the short
-answer after the approval.
+Measured with 5 runs per side, one at a time. The answer after the approval is
+written by code, so it costs no model call.

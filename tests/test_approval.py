@@ -29,15 +29,13 @@ async def test_the_run_pauses_before_the_write():
 
 async def test_approval_files_once_and_the_employee_gets_an_answer():
     filed = []
-    model, graph = start(filed, tool_call("create_access_request", **ARGS), "42 of 40 seats.")
+    model, graph = start(filed, tool_call("create_access_request", **ARGS))
     await graph.ainvoke(REQUEST, THREAD)
     result = await graph.ainvoke(APPROVE, THREAD)
     assert filed == [("E010", "Webex", "Needs meetings")]
     assert "__interrupt__" not in result
-    assert result["messages"][-1].text == "Request AR005 for Webex is filed. Status: pending approval.\n\n42 of 40 seats."
-    assert "pending_approval" in model.prompts[-1][-1].text  # decide saw the result
-    assert model.prompts[-1][0].text == supervisor.FILED_PROMPT
-    assert len(model.prompts) == 3  # one worker, decide twice: resuming repeats no model call
+    assert result["messages"][-1].text == "Request AR005 for Webex is filed. Status: pending approval."
+    assert len(model.prompts) == 2  # one worker and decide: no model call after the decision
 
 
 async def test_an_answer_without_a_request_never_pauses():
@@ -135,7 +133,7 @@ async def test_the_approver_gets_the_evidence_and_the_eligibility_result():
 
     calls = len(model.prompts)
     await graph.ainvoke(APPROVE, THREAD)
-    assert len(model.prompts) == calls + 1  # only decide's answer: resuming doesn't repeat the check
+    assert len(model.prompts) == calls  # resuming repeats no model call
     assert model.structured == []
 
 
@@ -177,7 +175,6 @@ async def test_an_edit_files_once_with_the_new_justification():
     proposals = [m for m in result["messages"] if getattr(m, "tool_calls", None)]
     assert [m.id for m in proposals] == [paused["messages"][-1].id]  # replaced, not added
     assert proposals[0].tool_calls[0]["args"] == {**ARGS, "business_justification": "Customer calls"}
-    assert len(model.prompts[-1]) == 4  # system, question, edited proposal, result
 
 
 async def test_editing_one_request_leaves_the_other_alone():
@@ -235,6 +232,22 @@ async def test_the_write_tool_is_offered_only_for_one_person(titles, can_file):
 async def test_the_role_warning_never_depends_on_the_model(confirmed, title, warned):
     messages = [tool_call("create_access_request", **ARGS), ToolMessage('{"request_id": "AR005"}', tool_call_id="call-1")]
     eligibility = {"confirmed": confirmed, "employee_title": title, "policy_titles": []}
-    text = supervisor.format_outcome(messages, eligibility)
+    text = supervisor.format_outcome(messages, eligibility, [])
     assert text.startswith("Request AR005 for Webex is filed.")
     assert ("couldn't confirm that your role, Specialist" in text) is warned
+
+
+@pytest.mark.parametrize("copied, shown", [
+    ([("webex", 42, 40), ("Miro", 21, 25)], "Webex has 42 active seats, and the limit is 40."),
+    ([("Webex", 41, 40)], None),  # not in the report
+    ([], None),
+])
+async def test_the_answer_gives_the_seats_of_the_requested_software_only(copied, shown):
+    specs = supervisor.WORKER_SPECS
+    routes = {specs["records"].prompt: ["Webex: 42 of 40 seats. Miro: 21 of 25."], specs["policy"].prompt: ["none"]}
+    seats = [{"software": name, "active": active, "limit": limit} for name, active, limit in copied]
+    model = scripted(tool_call("create_access_request", **ARGS), team=["records", "policy"], seats=seats, routes=routes)
+    graph = supervisor.build_graph(model, fake_tools([]), InMemorySaver())
+    await graph.ainvoke(REQUEST, THREAD)
+    answer = (await graph.ainvoke(APPROVE, THREAD))["messages"][-1].text
+    assert answer.split("\n")[1:] == ([shown] if shown else [])

@@ -12,6 +12,7 @@ import asyncio
 import json
 import operator
 import os
+import re
 import sys
 import textwrap
 import time
@@ -147,7 +148,8 @@ PLAN_PROMPT = (
 ROLE_PROMPT = (
     "Copy job titles from the two reports exactly as written. Fill in the two lists separately: who the "
     "employee is, and which titles the policies give the software to. Don't judge whether they match. "
-    "Leave a list empty only if the report names no such title."
+    "Leave a list empty only if the report names no such title.\n"
+    "Also copy the seat numbers from the records report."
 )
 
 DECIDE_PROMPT = (
@@ -178,15 +180,6 @@ DECIDE_PROMPT = (
 )
 
 
-# After a request is filed, code writes the facts and the model only adds the seat numbers. The prompt doesn't
-# include the text written by code, because the model repeated it.
-FILED_PROMPT = (
-    "You write one sentence for an employee whose software request was just filed. They already know the "
-    "request ID, its status and whether their role is confirmed, so don't mention those.\n"
-    "Write only how many seats of the software are active and what the seat limit is, from the evidence. If the "
-    "evidence has no seat numbers, say that they aren't available right now.\n"
-    "Say nothing about what happens next. Don't call any tool."
-)
 SMALL_TALK_PROMPT = (
     "You are the NovaOps assistant. Reply to the employee's message in one or two short, friendly sentences. "
     "You can look up company policies, employee and software records and IT help articles, and prepare a "
@@ -221,8 +214,14 @@ class Finding(TypedDict, total=False):
     tokens: int
 
 
+class Seats(BaseModel):
+    software: str
+    active: int
+    limit: int
+
+
 class RoleCheck(BaseModel):
-    """Job titles copied word for word from the reports."""
+    """Job titles and seat numbers copied word for word from the reports."""
 
     employee_titles: list[str] = Field(
         description="The job title of every employee in the records report, one entry per employee."
@@ -233,6 +232,9 @@ class RoleCheck(BaseModel):
             "because it is in that title's standard bundle or baseline access. Include them even if the "
             "employee has another title. Leave out people who only approve requests."
         )
+    )
+    seats: list[Seats] = Field(
+        description="Active seats and seat limit of every software product in the records report."
     )
 
 
@@ -249,6 +251,7 @@ class SupervisorState(TypedDict, total=False):
     dispatched_at: float
     parallel_seconds: float  # from dispatch to the last report, so waiting for the approver isn't in it
     eligibility: Eligibility
+    seats: list[dict]
     ambiguous: bool  # several employees match, so nobody knows who the request is for
     messages: Annotated[list[AnyMessage], add_messages]
 
@@ -348,12 +351,18 @@ def format_eligibility(eligibility: Eligibility) -> str:
     )
 
 
+def check_seats(seats: list[Seats], records: str) -> list[dict]:
+    """Keeps only numbers that really are in the report."""
+    numbers = set(re.findall(r"\d+", records))
+    return [s.model_dump() for s in seats if {str(s.active), str(s.limit)} <= numbers]
+
+
 def was_filed(message: AnyMessage) -> bool:
     return isinstance(message, ToolMessage) and message.status == "success" and not message.text.startswith(DENIED)
 
 
-def format_outcome(messages: list[AnyMessage], eligibility: Eligibility | None) -> str:
-    """What happened to each request. Code writes this, because the model sometimes left facts out."""
+def format_outcome(messages: list[AnyMessage], eligibility: Eligibility | None, seats: list[dict]) -> str:
+    """The answer after a decision. Code writes it, because the model left facts out and added its own ideas."""
     calls = {call["id"]: call["args"] for m in messages if isinstance(m, AIMessage) for call in m.tool_calls}
     lines = []
     for message in messages:
@@ -375,6 +384,12 @@ def format_outcome(messages: list[AnyMessage], eligibility: Eligibility | None) 
         lines.append(f"Request {record.get('request_id', '(no ID)')} for {software} is filed. Status: {status}.")
         if eligibility and not eligibility["confirmed"] and eligibility["employee_title"]:
             lines.append(f"I couldn't confirm that your role, {eligibility['employee_title']}, includes {software}.")
+        lines += [
+            f"{software} has {s['active']} active seats, and the limit is {s['limit']}."
+            for s in seats if s["software"].lower() == software.lower()
+        ]
+    if lines and not any(map(was_filed, messages)):
+        lines.append("\nIf you still need it, please talk to your manager.")
     return "\n".join(lines)
 
 
@@ -437,7 +452,7 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
             return measured
         reports = {f["agent"]: f["summary"] for f in state["findings"] if "summary" in f}
         records, policy = reports.get("records", ""), reports.get("policy", "")
-        check = RoleCheck(employee_titles=[], policy_titles=[])
+        check = RoleCheck(employee_titles=[], policy_titles=[], seats=[])
         if records and policy:
             prompt = f"Request: {state['request']}\n\n[records] {records}\n\n[policy] {policy}"
             try:
@@ -446,29 +461,29 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
                 trace("check_role", f"failed: {type(exc).__name__}: {exc}")
         eligibility = compare_titles(check, records, policy)
         trace("check_role", format_eligibility(eligibility))
-        return {**measured, "eligibility": eligibility, "ambiguous": len(check.employee_titles) > 1}
+        return {
+            **measured,
+            "eligibility": eligibility,
+            "seats": check_seats(check.seats, records),
+            "ambiguous": len(check.employee_titles) > 1,
+        }
 
     decider = model.bind_tools([by_name[WRITE_TOOL]])
 
     async def decide(state: SupervisorState) -> dict:
+        history = state.get("messages", [])
+        if history:  # the approver decided, so no model call is needed
+            trace("decide", "answered")
+            return {"messages": [AIMessage(format_outcome(history, state.get("eligibility"), state.get("seats", [])))]}
         evidence = format_evidence(state.get("findings", []))
         if "eligibility" in state:
             evidence += "\n" + format_eligibility(state["eligibility"])
-        history = state.get("messages", [])
-        new = [] if history else [HumanMessage(f"Request: {state['request']}\n\nEvidence:\n{evidence}")]
+        question = HumanMessage(f"Request: {state['request']}\n\nEvidence:\n{evidence}")
         # The prompt alone didn't always stop it from filing for one of two people with the same name.
         caller = model if state.get("ambiguous") else decider
-        outcome = format_outcome(history, state.get("eligibility"))
-        if outcome and not any(map(was_filed, history)):
-            # No model call: it added reasons that the approver never gave.
-            trace("decide", "answered")
-            return {"messages": [*new, AIMessage(f"{outcome}\n\nIf you still need it, please talk to your manager.")]}
-        prompt = FILED_PROMPT if outcome else DECIDE_PROMPT
-        reply = await caller.ainvoke([SystemMessage(prompt), *history, *new])
-        if outcome and not reply.tool_calls:
-            reply = reply.model_copy(update={"content": f"{outcome}\n\n{reply.text}".strip()})
+        reply = await caller.ainvoke([SystemMessage(DECIDE_PROMPT), question])
         trace("decide", "asks to file a request" if reply.tool_calls else "answered")
-        return {"messages": [*new, reply]}
+        return {"messages": [question, reply]}
 
     def after_decide(state: SupervisorState) -> str:
         return "review" if state["messages"][-1].tool_calls else END

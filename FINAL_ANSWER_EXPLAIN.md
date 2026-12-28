@@ -33,3 +33,25 @@ Lesson: a full score doesn't mean that the answers are right. Read them too.
 
 - If the title check fails completely, the employee doesn't get the role warning. The approver still does.
 - Code reads `request_id` and `status` from the server's result. If the server renamed them, the answer would say "(no ID)" and assume "pending approval".
+
+## Update: code writes the seat sentence too
+
+While checking the build with `validate-lab`, the model added its own ideas to the seat sentence in 1 real run: "but we need manager approval and possibly seat limit expansion to proceed further". So now **no model is called after a decision**:
+
+- The title check (`RoleCheck`) also copies the seat numbers from the records report.
+- `check_seats` keeps only numbers that really are in the report.
+- `format_outcome` writes the sentence for the requested software.
+
+```
+Request AR005 for Webex is filed. Status: pending approval.
+I couldn't confirm that your role, Customer Success Specialist, includes Webex.
+Webex has 42 active seats, and the limit is 40.
+```
+
+**Tests:** 94 unit tests pass, 3 of them new. All evals pass, and all 8 approved Webex answers were exactly the same.
+
+**Limits:**
+
+- If the title check fails, the answer has no seat numbers. The approver still sees them.
+- Code checks that the numbers are in the report, not that they belong to the right product.
+- Somebody who asks for two products at once sometimes gets only one filed, and the answer doesn't mention the other: 1 of 8 runs, before and after this fix. A clearer prompt rule gave the same result, so it was taken out again.

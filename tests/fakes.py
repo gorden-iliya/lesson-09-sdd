@@ -55,8 +55,8 @@ class ScriptedModel(GenericFakeChatModel):
         return RunnableLambda(lambda _: schema(**self.structured.pop(0)))
 
 
-def scripted(*replies, team=("policy",), titles=([], []), **fields) -> ScriptedModel:
-    structured = [{"workers": list(team)}, {"employee_titles": titles[0], "policy_titles": titles[1]}]
+def scripted(*replies, team=("policy",), titles=([], []), seats=(), **fields) -> ScriptedModel:
+    structured = [{"workers": list(team)}, {"employee_titles": titles[0], "policy_titles": titles[1], "seats": list(seats)}]
     return ScriptedModel(messages=iter(replies), structured=structured, **fields)
 
 
