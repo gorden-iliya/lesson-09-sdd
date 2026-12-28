@@ -199,11 +199,11 @@ required variables:
 **why**: the most common failure in this lab is a server that isn't running.
 
 13. Instrumentation:
-**Decision**: each finding carries seconds and tokens (summed from the usage_metadata of its model calls with a callback, so a specialist that fails halfway counts too). at the end the program prints each worker's time and tokens, the wall time of the parallel worker step (from dispatch to the last finding, so waiting for the human isn't counted), the slowest vs. the sum, and the specialists' total tokens. --compare also runs one create_agent holding the five read tools on the same request (no write tool, so it never files anything) and prints both side by side.
+**Decision**: each finding carries seconds and tokens (summed from the usage_metadata of its model calls with a callback, so a specialist that fails halfway counts too). at the end the program prints each worker's time and tokens, the wall time of the parallel worker step (from dispatch to the last finding, so waiting for the human isn't counted), the slowest vs. the sum, and the specialists' total tokens. --compare also runs one create_agent holding the five read tools on the same request (no write tool, so it never files anything) and prints time, tokens and model calls side by side, one run after the other. the team's cost counts every model call, and it stops at the approval question, so --compare never files anything.
 **why**: it proves the fan-out is parallel and measures what the team costs (bonus: honest instrumentation).
 
 14. Honest assessment:
-**Decision**: the README states the trade-off: for the Webex case, a single agent with all the tools answers correctly with fewer model calls. the team pays off only when the subtasks are independent and each benefits from a focused prompt and toolset. the --compare numbers back this up.
+**Decision**: the README states the trade-off: for the Webex case, a single agent with all the read tools is faster and needs fewer model calls and tokens, but in the measured runs it wrongly said or implied that the employee's role includes Webex (5 of 5). the team was right because code compares the titles, which a single agent could use too. the team pays off only when the subtasks are independent and each benefits from a focused prompt and toolset. the --compare numbers back this up.
 **why**: PROMPT.md asks for it explicitly, and the reference makes the same admission.
 
 ## Testing Decisions

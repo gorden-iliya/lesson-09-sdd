@@ -107,4 +107,4 @@ def test_a_request_and_resume_together_are_refused(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdout.reconfigure", lambda **_: None, raising=False)
     with pytest.raises(SystemExit):
         supervisor.main()
-    assert "not both" in capsys.readouterr().err
+    assert "can't be used with" in capsys.readouterr().err

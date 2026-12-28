@@ -4,6 +4,7 @@ Run:
   python supervisor.py                                  # the Webex case
   python supervisor.py "what's the remote work policy?"
   python supervisor.py --resume case-20261227-093000    # decide on a paused request later
+  python supervisor.py --compare "what's the remote work policy?"  # the team against a single agent
 """
 
 import argparse
@@ -23,11 +24,12 @@ import httpx
 from dotenv import find_dotenv, load_dotenv
 from langchain.agents import create_agent
 from langchain_aws import ChatBedrockConverse
-from langchain_core.callbacks import get_usage_metadata_callback
+from langchain_core.callbacks import BaseCallbackHandler, get_usage_metadata_callback
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -191,6 +193,21 @@ SMALL_TALK_PROMPT = (
     "software access request that a person approves.\n"
     "Nothing was looked up for this message, so don't state any company facts and don't say that anything was "
     "done. If the message asks for something specific, ask them to say what they need."
+)
+
+# Only for --compare. It carries the specialists' main instructions, so the comparison is fair.
+SINGLE_AGENT_PROMPT = (
+    "You are the NovaOps assistant. Look up what the employee's request needs with your tools, in as few turns "
+    "as you can, and then answer the employee directly and briefly.\n"
+    "- if the request is about access to software, look up the employee, the software's seats, the access "
+    "management policy (who approves access), the onboarding policy (which roles get which software) and the "
+    "IT knowledge base.\n"
+    "- every claim comes from what you looked up. if you found nothing relevant, say so plainly.\n"
+    "- for software, give the active seats and the seat limit.\n"
+    "- take the employee's job title only from the employee record. if the policies don't list exactly that "
+    "title for the software, say that you couldn't confirm that their role includes it.\n"
+    "- if a name matches more than one employee, name them all and ask which person is meant.\n"
+    "- you can't file requests, create tickets, contact anyone or change records, so never say that you did or will."
 )
 
 DENIED = "DENIED by approver: "
@@ -559,6 +576,72 @@ def format_metrics(findings: list[Finding], parallel_seconds: float) -> str:
     return "\n".join(lines)
 
 
+class CostCounter(BaseCallbackHandler):
+    """Counts every model call of a run, also those of nested agents."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.tokens = 0
+
+    def on_llm_end(self, response, **kwargs) -> None:
+        self.calls += 1
+        usage = getattr(response.generations[0][0].message, "usage_metadata", None)
+        self.tokens += usage["total_tokens"] if usage else 0
+
+
+@dataclass
+class Cost:
+    seconds: float
+    tokens: int
+    calls: int
+
+
+async def measure(runnable, inputs: dict, config: dict | None = None) -> tuple[dict, Cost]:
+    counter = CostCounter()
+    started = time.perf_counter()
+    result = await runnable.ainvoke(inputs, {**(config or {}), "callbacks": [counter]})
+    return result, Cost(time.perf_counter() - started, counter.tokens, counter.calls)
+
+
+async def run_team(model: BaseChatModel, tools: list[BaseTool], request: str) -> tuple[str, Cost]:
+    """Runs until the answer or the approval question. Nobody answers it, so nothing is ever filed."""
+    graph = build_graph(model, tools, InMemorySaver())
+    result, cost = await measure(graph, {"request": request}, {"configurable": {"thread_id": "compare"}})
+    if result.get("__interrupt__"):
+        return format_proposal(result["__interrupt__"][0].value), cost
+    return result["messages"][-1].text, cost
+
+
+async def run_single_agent(model: BaseChatModel, tools: list[BaseTool], request: str) -> tuple[str, Cost]:
+    by_name = {tool.name: tool for tool in tools}
+    read_tools = [by_name[name] for spec in WORKER_SPECS.values() for name in spec.tools]
+    agent = create_agent(model, read_tools, system_prompt=SINGLE_AGENT_PROMPT)
+    result, cost = await measure(agent, {"messages": [HumanMessage(request)]})
+    return result["messages"][-1].text, cost
+
+
+def format_comparison(team: Cost, single: Cost) -> str:
+    rows = [
+        ("", "team", "one agent"),
+        ("time", f"{team.seconds:.1f}s", f"{single.seconds:.1f}s"),
+        ("tokens", f"{team.tokens:,}", f"{single.tokens:,}"),
+        ("model calls", str(team.calls), str(single.calls)),
+    ]
+    return "\n".join(f"{label:<12}{a:>10}{b:>12}" for label, a, b in rows)
+
+
+async def compare(request: str) -> None:
+    config = load_config()
+    tools = await load_tools(config["MCP_SERVER_URL"])
+    model = get_model(config)
+    # One after the other, because running both at once would distort the times.
+    team_answer, team = await run_team(model, tools, request)
+    single_answer, single = await run_single_agent(model, tools, request)
+    print(f"\n=== Team (nothing is filed)\n{team_answer}")
+    print(f"\n=== One agent\n{single_answer}")
+    print(f"\n{format_comparison(team, single)}")
+
+
 async def run(request: str, resume_id: str | None = None) -> None:
     config = load_config()
     tools = await load_tools(config["MCP_SERVER_URL"])
@@ -596,11 +679,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="NovaOps assistant")
     parser.add_argument("request", nargs="?", help="the employee's request (default: the Webex case)")
     parser.add_argument("--resume", metavar="ID", help="decide on a paused request, by the ID printed when it paused")
+    parser.add_argument("--compare", action="store_true", help="run the team and a single agent, without filing anything")
     args = parser.parse_args()
-    if args.request and args.resume:
-        parser.error("give a request or --resume, not both")
+    if args.resume and (args.request or args.compare):
+        parser.error("--resume can't be used with a request or --compare")
+    request = args.request or DEFAULT_REQUEST
     try:
-        asyncio.run(run(args.request or DEFAULT_REQUEST, args.resume))
+        asyncio.run(compare(request) if args.compare else run(request, args.resume))
     except KeyboardInterrupt:
         raise SystemExit("\nStopped. If a request was paused, it is still waiting.") from None
 
