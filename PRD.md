@@ -253,7 +253,7 @@ required variables:
 - load the tools from the running server -> six tools with the expected names.
 - get_employee("Daniel") -> both E002 and E017.
 - check_software_subscription("Webex") -> seat_limit = 40, active_seats = 42, over_limit = true.
-**Decision**: The integration tests start the server themselves. A test fixture launches server/server.py as a subprocess, waits until it answers, runs the tests, and stops the server afterwards, even if a test fails. the provided server's port is fixed at 9876, so the fixture fails with a clear message if the port is already taken.
+**Decision**: The integration tests start the server themselves. A test fixture launches server/server.py as a subprocess, waits until it answers, runs the tests, and stops the server afterwards, even if a test fails. the provided server's port is fixed at 9876, so the fixture fails with a clear message if the port is already taken, and leaves the other program running. pytest -m "not integration" runs the unit tests alone.
 **why**: all tests run with one command (pytest) and never depend on a server you forgot to start. the server can't be edited to take a port, so a clash is reported instead of worked around. the server embeds the KB with Titan when it starts, so these tests need a working .env with AWS credentials; the unit tests don't.
 
 8. end-to-end:

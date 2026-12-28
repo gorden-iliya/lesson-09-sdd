@@ -47,6 +47,7 @@ An agent can finish #2-#12 alone. **#13 needs a person.**
 - **#4 is built** on branch `issue-4-small-talk`, which starts from the `fix-final-answer` branch. All 84 unit tests pass. `ISSUE4_EXPLAIN.md` has the details.
 - **#10 is built** on branch `issue-10-metrics`, which starts from the #4 branch. All 87 unit tests pass, and in real Webex runs the parallel step took as long as the slowest specialist. `ISSUE10_EXPLAIN.md` has the details.
 - **#11 is built** on branch `issue-11-compare`, which starts from the #10 branch. All 91 unit tests pass. A single agent was cheaper and faster, but wrong about the role in the Webex case. The results are in `README.md`, and `ISSUE11_EXPLAIN.md` has the details.
+- **#12 is built** on branch `issue-12-server-tests`, which starts from the #11 branch. `pytest` also starts the real server and checks its tools. `ISSUE12_EXPLAIN.md` has the details.
 - **Part of #7 was done early, in #3:** the eligibility check. It now runs before `decide`, because the assistant also told employees that they were eligible when they weren't. #7 on GitHub still says that it runs between `decide` and `review`.
 
 `MCP_SERVER_URL` is in the local `.env`. The packages for #2 are in `requirements.txt`.
