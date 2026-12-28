@@ -81,6 +81,7 @@ async def test_the_printed_id_resumes_the_same_request(cli, capsys):
     await cli(first_run(tool_call("create_access_request", **ARGS)))
     out = capsys.readouterr().out
     assert "still waiting" in out
+    assert "Parallel step" not in out
     assert cli.filed == []
     case = re.search(r"--resume (case-\d{8}-\d{6})", out)[1]
 
@@ -88,6 +89,7 @@ async def test_the_printed_id_resumes_the_same_request(cli, capsys):
     out = capsys.readouterr().out
     assert "Approve this access request?" in out
     assert "Request AR005 for Webex is filed." in out
+    assert "Parallel step" in out  # measured before the restart
     assert len(cli.filed) == 1
 
     with pytest.raises(SystemExit, match="isn't waiting for approval"):

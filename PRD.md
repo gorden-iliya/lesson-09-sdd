@@ -199,7 +199,7 @@ required variables:
 **why**: the most common failure in this lab is a server that isn't running.
 
 13. Instrumentation:
-**Decision**: each finding carries seconds and tokens (summed from the usage_metadata of the worker's messages). at the end the program prints each worker's time and tokens, the wall time of the parallel worker step (from dispatch to the last finding, so waiting for the human isn't counted), the slowest vs. the sum, and the total tokens. --compare also runs one create_agent holding the five read tools on the same request (no write tool, so it never files anything) and prints both side by side.
+**Decision**: each finding carries seconds and tokens (summed from the usage_metadata of its model calls with a callback, so a specialist that fails halfway counts too). at the end the program prints each worker's time and tokens, the wall time of the parallel worker step (from dispatch to the last finding, so waiting for the human isn't counted), the slowest vs. the sum, and the specialists' total tokens. --compare also runs one create_agent holding the five read tools on the same request (no write tool, so it never files anything) and prints both side by side.
 **why**: it proves the fan-out is parallel and measures what the team costs (bonus: honest instrumentation).
 
 14. Honest assessment:

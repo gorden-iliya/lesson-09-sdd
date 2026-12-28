@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import supervisor
-from fakes import fake_tools, scripted, tool_call
+from fakes import fake_tools, scripted, tool_call, without_metrics
 
 QUESTION = {"request": "what's the remote work policy?"}
 
@@ -25,7 +25,7 @@ async def test_answers_from_the_specialists_report():
     )
     result = await supervisor.build_graph(model, fake_tools()).ainvoke(QUESTION)
 
-    assert result["findings"] == [{"agent": "policy", "summary": "Location changes must be reported to HR."}]
+    assert without_metrics(result["findings"]) == [{"agent": "policy", "summary": "Location changes must be reported to HR."}]
     assert result["messages"][-1].text == "Tell HR before you move."
     decide_input = model.prompts[-1][-1].text
     assert QUESTION["request"] in decide_input
@@ -58,7 +58,7 @@ async def test_failed_specialist_becomes_an_error_finding():
     model.fail_first = True
     result = await supervisor.build_graph(model, fake_tools()).ainvoke(QUESTION)
 
-    assert result["findings"] == [{"agent": "policy", "error": "RuntimeError: throttled"}]
+    assert without_metrics(result["findings"]) == [{"agent": "policy", "error": "RuntimeError: throttled"}]
     assert "[policy] FAILED: RuntimeError: throttled" in model.prompts[-1][-1].text
     assert result["messages"][-1].text == "not available right now"
 

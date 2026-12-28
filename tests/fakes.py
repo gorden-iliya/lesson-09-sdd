@@ -11,6 +11,9 @@ from langchain_core.tools import tool
 from pydantic import Field
 
 
+USAGE = {"input_tokens": 90, "output_tokens": 10, "total_tokens": 100}
+
+
 class ScriptedModel(GenericFakeChatModel):
     """GenericFakeChatModel raises NotImplementedError for both methods overridden here."""
 
@@ -35,7 +38,8 @@ class ScriptedModel(GenericFakeChatModel):
         reply = replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(reply))])
+        message = AIMessage(reply, usage_metadata=USAGE, response_metadata={"model_name": "fake"})
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
     async def _agenerate(self, messages, *args, **kwargs):
         if messages[0].text in self.routes:
@@ -58,6 +62,10 @@ def scripted(*replies, team=("policy",), titles=([], []), **fields) -> ScriptedM
 
 def tool_call(name: str, call_id: str = "call-1", /, **args) -> AIMessage:
     return AIMessage("", tool_calls=[{"name": name, "args": args, "id": call_id}])
+
+
+def without_metrics(findings: list[dict]) -> list[dict]:
+    return [{k: v for k, v in f.items() if k not in ("seconds", "tokens")} for f in findings]
 
 
 def fake_tools(filed: list | None = None) -> list:

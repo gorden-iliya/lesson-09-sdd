@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 import supervisor
-from fakes import fake_tools, scripted
+from fakes import fake_tools, scripted, without_metrics
 
 SPECS = supervisor.WORKER_SPECS
 REQUEST = {"request": "I'm E010 and Webex says I'm not licensed"}
@@ -57,6 +57,35 @@ async def test_specialists_run_at_the_same_time():
     assert 0.5 <= time.perf_counter() - start < 0.9
 
 
+async def test_time_and_tokens_are_measured_per_specialist():
+    team = ["records", "policy"]
+    model = scripted("answer", team=team, routes=reports(*team), route_delay=0.3)
+    result = await supervisor.build_graph(model, fake_tools()).ainvoke(REQUEST)
+    assert [f["tokens"] for f in result["findings"]] == [100, 100]  # not mixed up between parallel specialists
+    seconds = [f["seconds"] for f in result["findings"]]
+    assert min(seconds) >= 0.29
+    assert max(seconds) - 0.05 <= result["parallel_seconds"] < sum(seconds)
+
+
+async def test_a_failed_specialist_still_counts():
+    team = ["records", "policy"]
+    model = scripted("answer", team=team, routes=reports(*team, records=""))  # an empty report is a failure
+    result = await supervisor.build_graph(model, fake_tools()).ainvoke(REQUEST)
+    (failed,) = [f for f in result["findings"] if "error" in f]
+    assert failed["tokens"] == 100
+    assert "failed" in supervisor.format_metrics(result["findings"], result["parallel_seconds"])
+
+
+def test_the_summary_compares_parallel_with_one_after_another():
+    findings = [
+        {"agent": "records", "summary": "", "seconds": 2.0, "tokens": 1850},
+        {"agent": "policy", "summary": "", "seconds": 3.5, "tokens": 2900},
+    ]
+    text = supervisor.format_metrics(findings, 3.6)
+    assert "Parallel step: 3.6s (slowest: 3.5s, one after another: 5.5s)" in text
+    assert "4,750" in text
+
+
 async def test_decide_sees_every_report():
     model = scripted("answer", team=list(SPECS), routes=reports(*SPECS))
     await supervisor.build_graph(model, fake_tools()).ainvoke(REQUEST)
@@ -85,4 +114,4 @@ async def test_a_new_specialist_needs_only_a_spec_entry(monkeypatch):
     monkeypatch.setitem(SPECS, "extra", spec)
     model = scripted("answer", team=["extra"], routes={spec.prompt: ["extra report"]})
     result = await supervisor.build_graph(model, fake_tools()).ainvoke(REQUEST)
-    assert result["findings"] == [{"agent": "extra", "summary": "extra report"}]
+    assert without_metrics(result["findings"]) == [{"agent": "extra", "summary": "extra report"}]

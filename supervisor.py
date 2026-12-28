@@ -13,6 +13,7 @@ import operator
 import os
 import sys
 import textwrap
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ import httpx
 from dotenv import find_dotenv, load_dotenv
 from langchain.agents import create_agent
 from langchain_aws import ChatBedrockConverse
+from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -198,6 +200,8 @@ class Finding(TypedDict, total=False):
     agent: str
     summary: str
     error: str
+    seconds: float
+    tokens: int
 
 
 class RoleCheck(BaseModel):
@@ -225,6 +229,8 @@ class SupervisorState(TypedDict, total=False):
     request: str
     team: list[str]
     findings: Annotated[list[Finding], operator.add]
+    dispatched_at: float
+    parallel_seconds: float  # from dispatch to the last report, so waiting for the approver isn't in it
     eligibility: Eligibility
     ambiguous: bool  # several employees match, so nobody knows who the request is for
     messages: Annotated[list[AnyMessage], add_messages]
@@ -369,7 +375,7 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
         choice = await planner.ainvoke([SystemMessage(plan_prompt), HumanMessage(state["request"])])
         team = list(dict.fromkeys(choice.workers))
         trace("plan", f"team: {', '.join(team) or 'nobody'}")
-        return {"team": team}
+        return {"team": team, "dispatched_at": time.time()}
 
     def dispatch(state: SupervisorState) -> list[Send] | str:
         if not state["team"]:
@@ -386,26 +392,32 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
     async def worker(task: WorkerInput) -> dict:
         name = task["name"]
         trace(name, "started")
-        try:
-            result = await specialists[name].ainvoke(
-                {"messages": [HumanMessage(task["request"])]},
-                {"recursion_limit": SPECIALIST_RECURSION_LIMIT},
-            )
-            summary = result["messages"][-1].text.strip()
-            if not summary:
-                raise ValueError("the specialist returned an empty report")
-        except Exception as exc:  # one failed specialist must not take down the whole superstep
-            error = f"{type(exc).__name__}: {exc}"
-            trace(name, f"failed: {error}")
-            return {"findings": [{"agent": name, "error": error}]}
-        trace(name, f"reported: {summary}")
-        return {"findings": [{"agent": name, "summary": summary}]}
+        started = time.perf_counter()
+        # A callback also counts the calls of a specialist that fails halfway and returns no messages.
+        with get_usage_metadata_callback() as usage:
+            try:
+                result = await specialists[name].ainvoke(
+                    {"messages": [HumanMessage(task["request"])]},
+                    {"recursion_limit": SPECIALIST_RECURSION_LIMIT},
+                )
+                summary = result["messages"][-1].text.strip()
+                if not summary:
+                    raise ValueError("the specialist returned an empty report")
+                finding: Finding = {"agent": name, "summary": summary}
+                trace(name, f"reported: {summary}")
+            except Exception as exc:  # one failed specialist must not take down the whole superstep
+                finding = {"agent": name, "error": f"{type(exc).__name__}: {exc}"}
+                trace(name, f"failed: {finding['error']}")
+        finding["seconds"] = time.perf_counter() - started
+        finding["tokens"] = sum(u["total_tokens"] for u in usage.usage_metadata.values())
+        return {"findings": [finding]}
 
     role_checker = model.with_structured_output(RoleCheck)
 
     async def check_role(state: SupervisorState) -> dict:
+        measured = {"parallel_seconds": time.time() - state["dispatched_at"]}  # every specialist has reported
         if not {"records", "policy"} <= set(state["team"]):
-            return {}
+            return measured
         reports = {f["agent"]: f["summary"] for f in state["findings"] if "summary" in f}
         records, policy = reports.get("records", ""), reports.get("policy", "")
         check = RoleCheck(employee_titles=[], policy_titles=[])
@@ -417,7 +429,7 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], checkpointer=None):
                 trace("check_role", f"failed: {type(exc).__name__}: {exc}")
         eligibility = compare_titles(check, records, policy)
         trace("check_role", format_eligibility(eligibility))
-        return {"eligibility": eligibility, "ambiguous": len(check.employee_titles) > 1}
+        return {**measured, "eligibility": eligibility, "ambiguous": len(check.employee_titles) > 1}
 
     decider = model.bind_tools([by_name[WRITE_TOOL]])
 
@@ -536,6 +548,17 @@ def ask_approval(proposal: dict) -> dict[str, str]:
                 return {"action": "edit", "business_justification": justification}
 
 
+def format_metrics(findings: list[Finding], parallel_seconds: float) -> str:
+    lines = [f"{'Specialist':<12}{'time':>8}{'tokens':>10}"]
+    for f in findings:
+        failed = "  failed" if "error" in f else ""
+        lines.append(f"{f['agent']:<12}{f['seconds']:>7.1f}s{f['tokens']:>10,}{failed}")
+    seconds = [f["seconds"] for f in findings]
+    lines.append(f"Parallel step: {parallel_seconds:.1f}s (slowest: {max(seconds):.1f}s, one after another: {sum(seconds):.1f}s)")
+    lines.append(f"Specialists' tokens: {sum(f['tokens'] for f in findings):,}")
+    return "\n".join(lines)
+
+
 async def run(request: str, resume_id: str | None = None) -> None:
     config = load_config()
     tools = await load_tools(config["MCP_SERVER_URL"])
@@ -563,6 +586,8 @@ async def run(request: str, resume_id: str | None = None) -> None:
             result = await graph.ainvoke(Command(resume=decision), thread)
             pending = result.get("__interrupt__")
     print(f"\n{result['messages'][-1].text}")
+    if "parallel_seconds" in result:  # not for small talk, or a run paused before times were saved
+        print(f"\n{format_metrics(result['findings'], result['parallel_seconds'])}")
 
 
 def main() -> None:
